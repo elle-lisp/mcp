@@ -1206,7 +1206,8 @@
 ;   (let [line (port/read-line (*stdin*))]
 ;     (protect (json/parse line))
 ;     (println (ev/join (ev/spawn (fn [] 1)))))
-; Inline the parse again once that program prints 1.
+; Inline the parse again once that program prints 1. Tracked in
+; elle-lisp/elle#1505, which this program is a witness of.
 (defn parse-request [line]
   "Parse one request line. Answers [ok? message-or-error]."
   (protect (json/parse line)))

@@ -18,63 +18,41 @@
 (def saved-stderr (*stderr*))
 
 (def ox (import "plugin/oxigraph"))
-(def glob ((import "std/glob")))
+(def graph ((import "./graph")))
 (def portrait-lib ((import "std/portrait")))
-(def rdf ((import "std/rdf/elle")))
-
-; syn plugin is optional — Rust graph features are disabled without it.
-(def @syn nil)
-(def @rust-rdf nil)
-(let [[ok? s] (protect (import "plugin/syn"))]
-  (when ok?
-    (assign syn s)
-    (assign rust-rdf ((import "std/rdf/rust") syn))))
-
-; ── Watch + UUID libraries ──────────────────────────────────────────────
-
 (def watch ((import "std/watch")))
 (def uuid-lib ((import "std/uuid")))
 
-; ── Store initialization ─────────────────────────────────────────────────
+(def server-version "0.7.0")
 
-(def cli-args (drop 1 (sys/args)))
+; ── Store initialization ─────────────────────────────────────────────────
 
 (defn remove-listen-flags [args]
   "Drop '--', '--listen', and --listen's value from an arg list, so
    store-path parsing sees only real store paths."
-  (let [n (length args)]
-    (def @out @[])
-    (def @i 0)
-    (while (< i n)
-      (let [a (get args i)
-            prev (if (> i 0) (get args (- i 1)) nil)]
-        (when (and (not (= a "--"))
-                   (not (= a "--listen"))
-                   (not (= prev "--listen")))
-          (push out a)))
-      (assign i (+ i 1)))
-    out))
+  (def out @[])
+  (var prev nil)
+  (each a in args
+    (unless (or (= a "--") (= a "--listen") (= prev "--listen"))
+      (push out a))
+    (assign prev a))
+  out)
 
 (def store-path
   (let [rest (remove-listen-flags (sys/args))]
-    (cond
-      (not (empty? rest))        (first rest)
-      (sys/env "ELLE_MCP_STORE") (sys/env "ELLE_MCP_STORE")
-      true                       ".elle-mcp/store")))
+    (if (empty? rest) ".elle-mcp/store" (first rest))))
 
 (defn nuke-store [path]
   "Delete a corrupt store directory so it can be recreated fresh.
    Refuses to delete if no oxigraph marker file (LOCK) is found."
-  (let [entries (glob:glob (string path "/*"))]
-    (unless (empty? entries)
-      (unless (any? (fn [e] (or (string/ends-with? e "/LOCK")
-                                (string/ends-with? e "/CURRENT")))
-                    entries)
+  (let [names (file/ls path)]
+    (unless (empty? names)
+      (unless (any? (fn [n] (or (= n "LOCK") (= n "CURRENT"))) names)
         (error {:error :safety
                 :message (string "refusing to nuke " path
                           ": does not look like an oxigraph store")}))
-      (each entry in entries
-        (file/delete entry))))
+      (each n in names
+        (file/delete (path/join path n)))))
   nil)
 
 (defn open-store [path]
@@ -96,32 +74,21 @@
 
 (defn populate-primitives []
   "Load Elle primitive triples into the RDF store."
-  (ox:load store (rdf:primitives) :ntriples)
+  (ox:load store (graph:primitive-triples) :ntriples)
   (flush-store))
 
-(def rust-source-globs
-  ["src/**/*.rs" "plugins/*/src/**/*.rs" "tests/**/*.rs"
-   "benches/**/*.rs" "patches/**/*.rs"])
-
 (defn populate-rust []
-  "Parse source .rs files, load Rust triples and primitive cross-links.
-   Yields between files so the main loop can process requests.
-   Skips entirely when the syn plugin is not available."
-  (if (nil? rust-rdf) 0
-    (block
-      (def @files @[])
-      (each pattern in rust-source-globs
-        (each f in (glob:glob pattern)
-          (push files f)))
-      (def @count 0)
-      (each file in files
-        (when-ok [_ (begin
-                      (ox:load store (rust-rdf:file file) :ntriples)
-                      (ox:load store (rust-rdf:primitive-links file) :ntriples))]
-          (assign count (inc count)))
-        (ev/sleep 0))
-      (flush-store)
-      count)))
+  "Load the Rust graph: each file's items and primitive links. Yields
+   between files so the main loop can process requests. Answers the count
+   of files loaded, 0 when the syn plugin is not available."
+  (var count 0)
+  (when graph:rust?
+    (each file in (graph:files graph:rust-globs)
+      (when-ok [_ (ox:load store (graph:rust-triples file) :ntriples)]
+        (assign count (inc count)))
+      (ev/sleep 0))
+    (flush-store))
+  count)
 
 (defn clear-file-triples [path]
   "Remove all triples for a file from the RDF store."
@@ -135,34 +102,44 @@
    so the gap is crash-only — a crash between them loses triples for
    this file until the next analyze repopulates them."
   (clear-file-triples path)
-  (ox:load store (rdf:file analysis path) :ntriples)
+  (ox:load store (graph:elle-triples analysis path) :ntriples)
   (flush-store))
 
 ; ── Analysis cache ───────────────────────────────────────────────────────
+; A file has one name everywhere: in the cache, in the graph's
+; urn:elle:file, and from the watcher. It is the path relative to the
+; working directory, or the absolute path of a file outside it.
 
 (def analysis-cache @{})
 (def analyzing-map @{})
 
+(defn file-key [path]
+  "The one name of the file at PATH."
+  (let [abs (path/absolute path)
+        rel (path/relative abs (path/cwd))]
+    (if (string/starts-with? rel "..") abs rel)))
+
 (defn get-or-analyze [path]
-  "Return cached analysis or analyze the file fresh.
-   Guards against concurrent analysis of the same file — if another
-   fiber is already analyzing this path, returns the stale cache entry."
-  (def @cached (get analysis-cache path))
-  (if (not (nil? cached))
-    cached
-    (if (not (nil? (get analyzing-map path)))
-      nil
-      (begin
-        (put analyzing-map path true)
-        (defer (put analyzing-map path nil)
-          (def @result (compile/analyze (file/read path) {:file path}))
-          (put analysis-cache path result)
-          (populate-file result path)
-          result)))))
+  "Return the cached analysis of PATH, or analyze the file fresh. A second
+   request for a file that is being analyzed is refused, not waited for."
+  (let [key (file-key path)
+        cached (get analysis-cache key)]
+    (cond
+      (not (nil? cached)) cached
+      (get analyzing-map key)
+        (error {:error :busy :message (string key " is being analyzed; ask again")})
+      true
+        (block
+          (put analyzing-map key true)
+          (defer (put analyzing-map key nil)
+            (def result (graph:analyze key))
+            (put analysis-cache key result)
+            (populate-file result key)
+            result)))))
 
 (defn invalidate-cache [path]
   "Remove a path from the analysis cache so it is re-analyzed on next access."
-  (put analysis-cache path nil))
+  (put analysis-cache (file-key path) nil))
 
 ; ── Eval handle table ───────────────────────────────────────────────────
 
@@ -207,7 +184,7 @@
 
 (defn snapshot-signals [analysis]
   "Build a map of function-name -> signal struct for diff comparison."
-  (def @result @{})
+  (def result @{})
   (each sym in (compile/symbols analysis)
     (when (= (get sym :kind) :function)
       (let [name (get sym :name)]
@@ -217,12 +194,12 @@
 
 (defn diff-signals [old-sigs new-sigs]
   "Compare two signal snapshots, return {:added :removed :changed}."
-  (def @added @[])
-  (def @removed @[])
-  (def @changed @[])
+  (def added @[])
+  (def removed @[])
+  (def changed @[])
   (each name in (keys new-sigs)
-    (def @old-sig (get old-sigs name))
-    (def @new-sig (get new-sigs name))
+    (def old-sig (get old-sigs name))
+    (def new-sig (get new-sigs name))
     (if (nil? old-sig)
       (push added name)
       (unless (= old-sig new-sig)
@@ -234,11 +211,11 @@
 
 (defn build-notification [path diff]
   "Build a model/updated JSON-RPC notification."
-  (def @changes @[])
+  (def changes @[])
   (each c in (get diff :changed)
-    (def @before (get c :before))
-    (def @after (get c :after))
-    (each field in [:silent :io :yields :errors :exec]
+    (def before (get c :before))
+    (def after (get c :after))
+    (each field in [:silent :io :yields :bits]
       (when (not (= (get before field) (get after field)))
         (push changes {:name (get c :name) :field (string field)
                        :before (get before field) :after (get after field)}))))
@@ -271,16 +248,7 @@
   (println (json/serialize response))
   (port/flush (*stdout*)))
 
-(defn err-msg [e]
-  "Safely extract a message from any error value.
-   Works on structs (extracts :message), strings, and other types."
-  (if (struct? e) (or (get e :message) (string e)) (string e)))
-
-(defn ->list [coll]
-  "Convert any collection to a list for string/join."
-  (def @result ())
-  (each x in coll (assign result (pair x result)))
-  result)
+(def err-msg graph:message-of)
 
 ; ── Tool definitions ─────────────────────────────────────────────────────
 
@@ -341,7 +309,7 @@
 
 (def tool-signal-query
   {:name "signal_query"
-   :description "Find functions matching a signal property: silent, io, yields, jit-eligible, errors, or any signal keyword."
+   :description "Find the functions that match a signal query: silent, yields, or a signal keyword such as io or error."
    :inputSchema {:type "object"
                  :properties {:path  {:type "string" :description "Path to the .lisp file"}
                               :query {:type "string" :description "Signal property to match"}}
@@ -349,7 +317,7 @@
 
 (def tool-impact
   {:name "impact"
-   :description "Assess the impact of changing a function. Shows callers, downstream signal implications, and JIT eligibility."
+   :description "Assess the impact of changing a function. Shows its signal, its callers with a warning where a caller is silent, its callees, and the captures its source names."
    :inputSchema {:type "object"
                  :properties {:path     {:type "string" :description "Path to the .lisp file"}
                               :function {:type "string" :description "Function name to assess"}}
@@ -420,11 +388,12 @@
   (let [query (get arguments "query")]
     (when (nil? query)
       (error {:error :invalid-params :message "missing required parameter: query"}))
-    (let [[ok? result] (protect (ev/timeout 30 (fn [] (ox:query store query))))]
-      (cond
-        (not ok?)     (error-content (string/format "SPARQL error: {}" (err-msg result)))
-        (nil? result) (error-content "SPARQL query timed out after 30 seconds")
-        true          (text-content (cond
+    ; No timeout: ox:query is one FFI call that never yields, so a timer
+    ; fiber could not run until the query had ended anyway.
+    (let [[ok? result] (protect (ox:query store query))]
+      (if (not ok?)
+        (error-content (string/format "SPARQL error: {}" (err-msg result)))
+        (text-content (cond
                          (boolean? result) (if result "true" "false")
                          (array? result)   (if (empty? result) "No results." (json/pretty result))
                          true              (string result)))))))
@@ -460,53 +429,42 @@
 ; ── Semantic tool handlers ───────────────────────────────────────────────
 
 (defn call-analyze-file [arguments]
-  (def @path (get arguments "path"))
+  (def path (get arguments "path"))
   (when (nil? path)
     (error {:error :invalid-params :message "missing required parameter: path"}))
 
-  (def @analysis (get-or-analyze path))
-  (def @syms (compile/symbols analysis))
-  (def @diags (compile/diagnostics analysis))
-  (def @fn-syms (filter (fn [s] (= (get s :kind) :function)) syms))
+  (def analysis (get-or-analyze path))
+  (def diags (compile/diagnostics analysis))
+  (def fn-names (map (fn [s] (get s :name))
+                     (filter (fn [s] (= (get s :kind) :function))
+                             (compile/symbols analysis))))
 
-  (def @silent-names @[])
-  (def @io-names @[])
-  (def @delegating-names @[])
-  (def @yielding-names @[])
-  (def @observations @[])
+  ; Each function lands in the first bucket whose test its signal passes.
+  (def buckets [["Silent" (fn [sig] (get sig :silent))]
+                ["Delegating" (fn [sig] (not (empty? (get sig :propagates))))]
+                ["I/O" (fn [sig] (get sig :io))]
+                ["Yielding" (fn [sig] (get sig :yields))]
+                ["Other" (fn [sig] true)]])
+  (def members (map (fn [_] @[]) buckets))
+  (def observations @[])
 
-  (each sym in fn-syms
-    (def @name (get sym :name))
+  (each name in fn-names
     (when-ok [sig (compile/signal analysis (keyword name))]
-      (cond
-        (get sig :silent)                         (push silent-names name)
-        (not (empty? (get sig :propagates)))      (push delegating-names name)
-        (get sig :io)                             (push io-names name)
-        (get sig :yields)                         (push yielding-names name)
-        true                                      (push io-names name))
-
-      (when-ok [caps (compile/captures analysis (keyword name))]
+      (push (get members (find-index (fn [b] ((get b 1) sig)) buckets)) name)
+      (when-ok [caps (portrait-lib:captures analysis (keyword name))]
         (when-ok [callees (compile/callees analysis (keyword name))]
           (each o in (portrait-lib:observations analysis name sig caps callees)
             (push observations
               (string/format "{}: [{}] {}" name (get o :kind) (get o :message))))))))
 
-  (def @out @"")
+  (def out @"")
   (push out (string/format "Analyzed {} (graph populated)\n\n" path))
-  (push out (string/format "Functions: {}\n" (length fn-syms)))
-
-  (when (not (empty? silent-names))
-    (push out (string/format "\n  Silent ({}): {}\n"
-      (length silent-names) (string/join (->list silent-names) ", "))))
-  (when (not (empty? io-names))
-    (push out (string/format "  I/O ({}): {}\n"
-      (length io-names) (string/join (->list io-names) ", "))))
-  (when (not (empty? delegating-names))
-    (push out (string/format "  Delegating ({}): {}\n"
-      (length delegating-names) (string/join (->list delegating-names) ", "))))
-  (when (not (empty? yielding-names))
-    (push out (string/format "  Yielding ({}): {}\n"
-      (length yielding-names) (string/join (->list yielding-names) ", "))))
+  (push out (string/format "Functions: {}\n\n" (length fn-names)))
+  (each i in (range (length buckets))
+    (let [names (get members i)]
+      (unless (empty? names)
+        (push out (string/format "  {} ({}): {}\n"
+          (get (get buckets i) 0) (length names) (string/join names ", "))))))
 
   (when (not (empty? diags))
     (push out "\nDiagnostics:\n")
@@ -522,25 +480,25 @@
   (text-content (freeze out)))
 
 (defn call-portrait [arguments]
-  (def @path (get arguments "path"))
+  (def path (get arguments "path"))
   (when (nil? path)
     (error {:error :invalid-params :message "missing required parameter: path"}))
-  (def @analysis (get-or-analyze path))
-  (def @fn-name (get arguments "function"))
+  (def analysis (get-or-analyze path))
+  (def fn-name (get arguments "function"))
   (if (nil? fn-name)
     (text-content (portrait-lib:render-module (portrait-lib:module analysis)))
     (text-content (portrait-lib:render (portrait-lib:function analysis (keyword fn-name))))))
 
 (defn call-signal-query [arguments]
-  (def @path (get arguments "path"))
-  (def @query (get arguments "query"))
+  (def path (get arguments "path"))
+  (def query (get arguments "query"))
   (when (nil? path)
     (error {:error :invalid-params :message "missing required parameter: path"}))
   (when (nil? query)
     (error {:error :invalid-params :message "missing required parameter: query"}))
-  (def @analysis (get-or-analyze path))
-  (def @matches (compile/query-signal analysis (keyword query)))
-  (def @out @"")
+  (def analysis (get-or-analyze path))
+  (def matches (compile/query-signal analysis (keyword query)))
+  (def out @"")
   (push out (string/format "Functions matching '{}' in {}:\n\n" query path))
   (if (empty? matches)
     (push out "  (none)\n")
@@ -550,18 +508,18 @@
   (text-content (freeze out)))
 
 (defn call-impact [arguments]
-  (def @path (get arguments "path"))
-  (def @fn-name (get arguments "function"))
+  (def path (get arguments "path"))
+  (def fn-name (get arguments "function"))
   (when (nil? path)
     (error {:error :invalid-params :message "missing required parameter: path"}))
   (when (nil? fn-name)
     (error {:error :invalid-params :message "missing required parameter: function"}))
-  (def @analysis (get-or-analyze path))
-  (def @sig (compile/signal analysis (keyword fn-name)))
-  (def @callers (compile/callers analysis (keyword fn-name)))
-  (def @callees (compile/callees analysis (keyword fn-name)))
+  (def analysis (get-or-analyze path))
+  (def sig (compile/signal analysis (keyword fn-name)))
+  (def callers (compile/callers analysis (keyword fn-name)))
+  (def callees (compile/callees analysis (keyword fn-name)))
 
-  (def @out @"")
+  (def out @"")
   (push out (string/format "Impact analysis for '{}' in {}\n\n" fn-name path))
   (push out (string/format "Current signal: {}\n" sig))
   (push out (string/format "  silent={} yields={} io={}\n\n"
@@ -569,14 +527,12 @@
 
   (push out (string/format "Called by ({} callers):\n" (length callers)))
   (each c in callers
-    (def @caller-name (get c :name))
+    (def caller-name (get c :name))
     (push out (string/format "  {} (line {}, tail={})"
       caller-name (or (get c :line) "?") (or (get c :tail) false)))
     (when-ok [caller-sig (compile/signal analysis (keyword caller-name))]
       (when (get caller-sig :silent)
-        (push out " ! caller is silent — adding effects here will propagate"))
-      (when (get caller-sig :jit-eligible)
-        (push out " ! caller is JIT-eligible — adding yields will disable JIT")))
+        (push out " ! caller is silent — adding effects here will propagate")))
     (push out "\n"))
 
   (push out (string/format "\nCalls ({} callees):\n" (length callees)))
@@ -584,7 +540,7 @@
     (push out (string/format "  {} (line {}, tail={})\n"
       (get c :name) (or (get c :line) "?") (or (get c :tail) false))))
 
-  (def @caps (compile/captures analysis (keyword fn-name)))
+  (def caps (portrait-lib:captures analysis (keyword fn-name)))
   (when (not (empty? caps))
     (push out "\nCaptures:\n")
     (each cap in caps
@@ -595,7 +551,7 @@
   (text-content (freeze out)))
 
 (defn call-verify-invariants [arguments]
-  (def @inv-path (or (get arguments "path") ".elle-invariants.lisp"))
+  (def inv-path (or (get arguments "path") ".elle-invariants.lisp"))
   (def @src nil)
   (let [[ok? result] (protect (file/read inv-path))]
     (if ok?
@@ -609,13 +565,13 @@
       (error {:error :parse-error
               :message (string/format "cannot parse invariants: {}" (err-msg result))})))
 
-  (def @out @"")
+  (def out @"")
   (def @pass-count 0)
   (def @fail-count 0)
   (each inv in invariants
-    (def @name (get inv :name))
-    (def @query (get inv :query))
-    (def @expected (get inv :expect))
+    (def name (get inv :name))
+    (def query (get inv :query))
+    (def expected (get inv :expect))
     (def @actual nil)
     (let [[ok? result] (protect (ox:query store query))]
       (if ok?
@@ -637,16 +593,16 @@
 ; ── Transformation tool handlers ─────────────────────────────────────────
 
 (defn call-compile-rename [arguments]
-  (def @path (get arguments "path"))
-  (def @old-name (get arguments "old_name"))
-  (def @new-name (get arguments "new_name"))
-  (def @analysis (get-or-analyze path))
+  (def path (get arguments "path"))
+  (def old-name (get arguments "old_name"))
+  (def new-name (get arguments "new_name"))
+  (def analysis (get-or-analyze path))
   (text-content (json/serialize
     (compile/rename analysis (keyword old-name) (keyword new-name)))))
 
 (defn call-compile-extract [arguments]
-  (def @path (get arguments "path"))
-  (def @analysis (get-or-analyze path))
+  (def path (get arguments "path"))
+  (def analysis (get-or-analyze path))
   (text-content (json/serialize
     (compile/extract analysis
       {:from  (keyword (get arguments "from"))
@@ -654,8 +610,8 @@
        :name  (keyword (get arguments "name"))}))))
 
 (defn call-compile-parallelize [arguments]
-  (def @path (get arguments "path"))
-  (def @analysis (get-or-analyze path))
+  (def path (get arguments "path"))
+  (def analysis (get-or-analyze path))
   (text-content (json/serialize
     (compile/parallelize analysis (map keyword (get arguments "functions"))))))
 
@@ -681,7 +637,7 @@
         (def callee-name (rdf-val (get row :callee)))
         (def callee-file (when (get row :file) (rdf-val (get row :file))))
         (def callee-line (when (get row :line) (rdf-val (get row :line))))
-        (def callee-iri (string/format "urn:rust:fn:{}" (rust-rdf:encode-name callee-name)))
+        (def callee-iri (rdf-val (get row :target)))
         (def children (query-rust-callees callee-iri (+ depth 1) max-depth))
         (push result {:name callee-name :file callee-file :line callee-line
                       :iri callee-iri :calls children}))
@@ -689,7 +645,7 @@
 
 (defn format-rust-tree [nodes indent]
   "Render a Rust call tree as indented text with file:line and IRI."
-  (def @out @"")
+  (def out @"")
   (each node in nodes
     (push out (string/format "{}[rust] {}" indent (get node :name)))
     (when (get node :file)
@@ -699,37 +655,37 @@
   (freeze out))
 
 (defn call-trace [arguments]
-  (when (nil? rust-rdf)
+  (unless graph:rust?
     (error {:error :unavailable
             :message "trace requires the syn plugin (plugin/syn not found)"}))
-  (def @path (get arguments "path"))
-  (def @fn-name (get arguments "function"))
-  (def @max-depth (or (get arguments "depth") 2))
+  (def path (get arguments "path"))
+  (def fn-name (get arguments "function"))
+  (def max-depth (or (get arguments "depth") 2))
   (when (nil? path)
     (error {:error :invalid-params :message "missing required parameter: path"}))
   (when (nil? fn-name)
     (error {:error :invalid-params :message "missing required parameter: function"}))
 
-  (def @analysis (get-or-analyze path))
-  (def @callees (compile/callees analysis (keyword fn-name)))
+  (def analysis (get-or-analyze path))
+  (def callees (compile/callees analysis (keyword fn-name)))
 
-  (def @out @"")
+  (def out @"")
   (push out (string/format "Trace: {} in {}\n\n" fn-name path))
 
   (each callee in callees
-    (def @callee-name (get callee :name))
-    (def @callee-line (or (get callee :line) "?"))
-    (def @callee-tail (or (get callee :tail) false))
+    (def callee-name (get callee :name))
+    (def callee-line (or (get callee :line) "?"))
+    (def callee-tail (or (get callee :tail) false))
 
     ; Check if this callee is a primitive with a Rust implementation
-    (def @impl-rows (ox:query store
+    (def impl-rows (ox:query store
       (string/format "SELECT ?impl ?file ?line WHERE {{
          <urn:elle:fn:{}> <urn:elle:implemented-by> ?impl .
          OPTIONAL {{ ?impl <urn:rust:file> ?file }}
          OPTIONAL {{ ?impl <urn:rust:line> ?line }}
-       }}" (rust-rdf:encode-name callee-name))))
+       }}" (graph:encode-name callee-name))))
 
-    (def @elle-fn-iri (string/format "urn:elle:fn:{}" (rust-rdf:encode-name callee-name)))
+    (def elle-fn-iri (string/format "urn:elle:fn:{}" (graph:encode-name callee-name)))
     (push out (string/format "  [elle] {} (line {}, tail={})  <{}>\n"
       callee-name callee-line callee-tail elle-fn-iri))
 
@@ -738,18 +694,18 @@
       (when-ok [sig (compile/signal analysis (keyword callee-name))]
         (push out (string/format "         signal: {}\n"
           (if (get sig :silent) "silent"
-            (string/join (map string (->list (get sig :bits))) ", ")))))
+            (string/join (sort (map string (->array (get sig :bits)))) ", ")))))
 
       ; Primitive — trace into Rust
       (each impl-row in impl-rows
-        (def @impl-iri (rdf-val (get impl-row :impl)))
-        (def @rust-file (when (get impl-row :file) (rdf-val (get impl-row :file))))
-        (def @rust-line (when (get impl-row :line) (rdf-val (get impl-row :line))))
+        (def impl-iri (rdf-val (get impl-row :impl)))
+        (def rust-file (when (get impl-row :file) (rdf-val (get impl-row :file))))
+        (def rust-line (when (get impl-row :line) (rdf-val (get impl-row :line))))
 
         ; Extract the Rust function name from the IRI
-        (def @rust-name-rows (ox:query store
+        (def rust-name-rows (ox:query store
           (string/format "SELECT ?name WHERE {{ <{}> <urn:rust:name> ?name }}" impl-iri)))
-        (def @rust-name (if (empty? rust-name-rows)
+        (def rust-name (if (empty? rust-name-rows)
                          impl-iri
                          (rdf-val (get (first rust-name-rows) :name))))
 
@@ -759,7 +715,7 @@
         (push out (string/format "  <{}>\n" impl-iri))
 
         ; Trace deeper into Rust calls
-        (def @children (query-rust-callees impl-iri 0 max-depth))
+        (def children (query-rust-callees impl-iri 0 max-depth))
         (push out (format-rust-tree children "         ")))))
 
   (text-content (freeze out)))
@@ -794,7 +750,7 @@
                          (type-of callable))}))
 
     ; Resolve input handles
-    (def @input-vals @[])
+    (def input-vals @[])
     (each id in input-ids
       (push input-vals (handle-get id)))
 
@@ -812,101 +768,99 @@
                                   :message (string "lambda expects at least "
                                              (first a) " args, got " n)})))))
 
-    ; Set up temp files for I/O capture
-    (file/mkdir-all ".elle-mcp")
-    (let* [eval-id (uuid-lib:v4)
-           out-path (string ".elle-mcp/eval-" eval-id "-out")
-           err-path (string ".elle-mcp/eval-" eval-id "-err")
-           out-port (port/open out-path :write)
-           err-port (port/open err-path :write)]
-      (defer (begin
-               (protect (file/delete out-path))
-               (protect (file/delete err-path)))
+    ; Capture the lambda's output in files under a fresh temp directory,
+    ; which with-temp-dir deletes when the call ends.
+    (with-temp-dir scratch
+      (let* [out-path (path/join scratch "out")
+             err-path (path/join scratch "err")
+             out-port (port/open out-path :write)
+             err-port (port/open err-path :write)]
+        (begin
+          ; Execute with I/O capture and optional timeout
+          (let* [input-list (freeze input-vals)
+                 thunk (fn []
+                          (parameterize ((*stdout* out-port) (*stderr* err-port))
+                            (apply callable input-list)))
+                 start (clock/monotonic)
+                 [ok? result] (let [[p-ok? p-val] (if (and timeout-ms (> timeout-ms 0))
+                                                      (protect (ev/timeout (/ timeout-ms 1000) thunk))
+                                                      (protect (thunk)))]
+                                 (if (and p-ok? (nil? p-val) timeout-ms (> timeout-ms 0))
+                                   [false {:error :timeout :message "operation timed out"}]
+                                   [p-ok? p-val]))
+                 duration-ns (int (* (- (clock/monotonic) start) 1000000000))]
 
-        ; Execute with I/O capture and optional timeout
-        (let* [input-list (freeze input-vals)
-               thunk (fn []
-                        (parameterize ((*stdout* out-port) (*stderr* err-port))
-                          (apply callable input-list)))
-               start (clock/monotonic)
-               [ok? result] (let [[p-ok? p-val] (if (and timeout-ms (> timeout-ms 0))
-                                                    (protect (ev/timeout (/ timeout-ms 1000) thunk))
-                                                    (protect (thunk)))]
-                               (if (and p-ok? (nil? p-val) timeout-ms (> timeout-ms 0))
-                                 [false {:error :timeout :message "operation timed out"}]
-                                 [p-ok? p-val]))
-               duration-ns (int (* (- (clock/monotonic) start) 1000000000))]
+            ; Flush and close captured I/O ports
+            (protect (port/flush out-port))
+            (protect (port/flush err-port))
+            (protect (port/close out-port))
+            (protect (port/close err-port))
 
-          ; Flush and close captured I/O ports
-          (protect (port/flush out-port))
-          (protect (port/flush err-port))
-          (protect (port/close out-port))
-          (protect (port/close err-port))
+            ; Read captured output
+            (def @stdout-text "")
+            (def @stderr-text "")
+            (let [[rd-ok? rd-val] (protect (file/read out-path))]
+              (when rd-ok? (assign stdout-text rd-val)))
+            (let [[rd-ok? rd-val] (protect (file/read err-path))]
+              (when rd-ok? (assign stderr-text rd-val)))
 
-          ; Read captured output
-          (def @stdout-text "")
-          (def @stderr-text "")
-          (let [[rd-ok? rd-val] (protect (file/read out-path))]
-            (when rd-ok? (assign stdout-text rd-val)))
-          (let [[rd-ok? rd-val] (protect (file/read err-path))]
-            (when rd-ok? (assign stderr-text rd-val)))
-
-          ; Build response
-          (let* [handle (handle-put result)
-                 kind (value-kind result (not ok?))
-                 shape (if ok?
-                          (value-shape result)
-                          {:reason (get result :error)
-                           :message (err-msg result)})]
-            (text-content (json/serialize
-              {:ok ok?
-               :handle handle
-               :kind kind
-               :shape shape
-               :stdout stdout-text
-               :stderr stderr-text
-               :duration_ns duration-ns
-               :fibers []}))))))))
+            ; Build response
+            (let* [handle (handle-put result)
+                   kind (value-kind result (not ok?))
+                   shape (if ok?
+                            (value-shape result)
+                            {:reason (get result :error)
+                             :message (err-msg result)})]
+              (text-content (json/serialize
+                {:ok ok?
+                 :handle handle
+                 :kind kind
+                 :shape shape
+                 :stdout stdout-text
+                 :stderr stderr-text
+                 :duration_ns duration-ns
+                 :fibers []})))))))))
 
 ; ── Test orchestration ───────────────────────────────────────────────────
 
 (def tool-test-run
   {:name "test_run"
-   :description "Run tests and record results. Captures exit code, duration, stdout/stderr. Records result keyed by (sha, mode) in the RDF store."
+   :description "Run tests and record the result under the HEAD commit and the mode. smoke and test run that make target on the release build; single runs one file. Answers pass or fail, the failure lines, the duration, and whether the worktree was clean."
    :inputSchema {:type "object"
-                 :properties {:path {:type "string" :description "Specific test file (optional)"}
-                              :mode {:type "string" :enum ["smoke" "test" "single"]
-                                     :description "Test scope: smoke (~30s), test (~3min), or single file"}
+                 :properties {:mode {:type "string" :enum ["smoke" "test" "single"]
+                                     :description "smoke or test runs that make target; single runs the file at path"}
+                              :path {:type "string" :description "The file to run, for single"}
+                              :elle {:type "string"
+                                     :description "The elle binary, for single (default: ./target/release/elle)"}
                               :jit {:type "string" :enum ["off" "eager" "adaptive"]
-                                    :description "Override JIT policy (optional)"}}
+                                    :description "The JIT policy, for single: off, eager (--jit=0), or adaptive (the default policy)"}}
                  :required ["mode"]}})
 
 (def tool-test-status
   {:name "test_status"
-   :description "Query test results for a commit. Returns structured summary: passed/failed count, failure details with location and context. Agents never need to re-run tests with | tail to read output."
+   :description "The recorded test results for a commit, one per mode: passed, clean, duration, failed_count, timestamp."
    :inputSchema {:type "object"
                  :properties {:sha {:type "string" :description "Git SHA (default: HEAD)"}
-                              :mode {:type "string" :description "Filter by mode: smoke or test"}}
+                              :mode {:type "string" :description "Only this mode: smoke, test or single (default: every mode)"}}
                  :required []}})
 
 (def tool-test-history
   {:name "test_history"
-   :description "Test results across recent commits."
+   :description "Recorded test results across commits, newest first."
    :inputSchema {:type "object"
-                 :properties {:path {:type "string" :description "Specific test file (optional)"}
-                              :limit {:type "integer" :description "How many commits back (default: 10)"}}
+                 :properties {:limit {:type "integer" :description "How many records (default: 10)"}}
                  :required []}})
 
 (def tool-test-gate
   {:name "test_gate"
-   :description "Check if SHA is clear to push. Verifies a full make test pass exists for the SHA on a clean worktree."
+   :description "Whether a commit is clear to push: a passing test run recorded for it on a clean worktree."
    :inputSchema {:type "object"
                  :properties {:sha {:type "string" :description "Git SHA (default: HEAD)"}}
                  :required []}})
 
 (def tool-push-ready
   {:name "push_ready"
-   :description "Push with test gate. Checks test_gate for HEAD, pushes if passing."
+   :description "Push HEAD after test_gate passes for it; refuse with the reason otherwise."
    :inputSchema {:type "object"
                  :properties {:remote {:type "string" :description "Remote name (default: origin)"}
                               :branch {:type "string" :description "Branch name"}}
@@ -938,52 +892,80 @@
 
 ; ── Test orchestration handlers ──────────────────────────────────────────
 
+(defn invalid [message]
+  "Refuse a tool call whose arguments are wrong."
+  (error {:error :invalid-params :message message}))
+
+(defn run [program args]
+  "Run PROGRAM with ARGS to completion. Answers {:exit :stdout :stderr
+   :duration}, the duration in seconds."
+  (let [start (clock/monotonic)
+        r (subprocess/system program args)]
+    (put r :duration (- (clock/monotonic) start))))
+
+(defn git [& args]
+  "The trimmed standard output of git ARGS. A git that fails is an error."
+  (let [r (subprocess/system "git" args)]
+    (unless (= (get r :exit) 0)
+      (error {:error :git
+              :message (string "git " (string/join args " ") ": "
+                               (string/trim (get r :stderr)))}))
+    (string/trim (get r :stdout))))
+
 (defn git-sha []
-  "Get current HEAD SHA."
-  (let [proc (subprocess/exec "git" @["rev-parse" "HEAD"])]
-    (string/trim (port/read-all (get proc :stdout)))))
+  "The HEAD commit."
+  (git "rev-parse" "HEAD"))
 
 (defn git-clean? []
-  "Check if worktree is clean."
-  (let [proc (subprocess/exec "git" @["status" "--porcelain"])]
-    (empty? (string/trim (port/read-all (get proc :stdout))))))
+  "Whether the worktree has no change."
+  (empty? (git "status" "--porcelain")))
 
-(defn run-make-target [target jit-override]
-  "Run a make target, return {:exit-code :stdout :stderr :duration}."
-  (let* [start (clock/monotonic)
-         env-args (if jit-override
-                     {:env {:ELLE_JIT jit-override}}
-                     {})
-         proc (subprocess/exec "make" @[target] env-args)
-         stdout (port/read-all (get proc :stdout))
-         stderr (port/read-all (get proc :stderr))
-         status (subprocess/wait proc)
-         duration (- (clock/monotonic) start)]
-    {:exit-code (get status :exit-code)
-     :stdout stdout
-     :stderr stderr
-     :duration (/ duration 1000000000)}))
+(def release-elle "./target/release/elle")
+
+(def make-release-args
+  ["ELLE=./target/release/elle" "ELLE_RIG=./target/release/elle-rig"
+   "CARGO_PROFILE=--release"])
+
+(def jit-flags {"off" ["--jit=off"] "eager" ["--jit=0"] "adaptive" []})
+
+(defn test-command [arguments]
+  "The [program args] that test_run ARGUMENTS ask for. Refuses an argument
+   its mode does not take."
+  (let [mode (get arguments "mode")
+        path (get arguments "path")
+        elle (get arguments "elle")
+        jit (get arguments "jit")]
+    (cond
+      (= mode "single")
+        (let [flags (if (nil? jit) [] (get jit-flags jit))]
+          (when (nil? path) (invalid "single mode needs path"))
+          (when (nil? flags) (invalid (string "unknown jit policy: " jit)))
+          [(or elle release-elle) [...flags path]])
+      (or (= mode "smoke") (= mode "test"))
+        (begin
+          (unless (and (nil? elle) (nil? jit))
+            (invalid "elle and jit apply to single mode alone"))
+          ["make" [mode ...make-release-args]])
+      true
+        (invalid (string "unknown mode: " mode)))))
 
 (defn parse-test-failures [stderr]
-  "Extract structured failure info from test stderr."
-  (def @failures @[])
-  (each line in (string/split stderr "\n")
-    (when (string/find line "✗")
-      (push failures {:message (string/trim line)})))
-  (freeze failures))
+  "The failure lines of a test run's stderr: each line that holds ✗."
+  (freeze (map (fn [line] {:message (string/trim line)})
+               (filter (fn [line] (string/contains? line "✗"))
+                       (string/split stderr "\n")))))
 
 (defn turtle-escape [s]
   "Escape a string for embedding in a Turtle literal."
-  (def @esc (string/replace s "\\" "\\\\"))
-  (assign esc (string/replace esc "\"" "\\\""))
-  (assign esc (string/replace esc "\n" "\\n"))
-  (assign esc (string/replace esc "\r" "\\r"))
-  esc)
+  (-> s
+      (string/replace "\\" "\\\\")
+      (string/replace "\"" "\\\"")
+      (string/replace "\n" "\\n")
+      (string/replace "\r" "\\r")))
 
 (defn store-test-result [sha mode clean passed duration failures stderr]
   "Store test result as RDF triples, including truncated stderr."
   (let* [iri (string/format "urn:test:{}:{}" sha mode)
-         timestamp (clock/realtime)
          trunc-stderr (if (> (length stderr) 10000)
                          (string (slice stderr 0 10000) "\n...[truncated]")
                          stderr)
@@ -993,55 +975,66 @@
                    <urn:elle:mode> \"{}\" ;
                    <urn:elle:clean> {} ;
                    <urn:elle:passed> {} ;
-                   <urn:elle:duration> {} ;
+                   <urn:elle:duration> \"{}\" ;
                    <urn:elle:timestamp> \"{}\" ;
                    <urn:elle:failed-count> {} ;
                    <urn:elle:stderr> \"{}\" ."
                iri sha mode
                (if clean "true" "false")
                (if passed "true" "false")
-               duration timestamp
+               duration (clock/realtime)
                (length failures)
                (turtle-escape trunc-stderr))]
     ; Delete old result for this sha+mode, then insert new.
     ; Both are FFI calls (no yield), so the gap is crash-only.
-    (protect (ox:update store
-      (string/format "DELETE WHERE {{ <{}> ?p ?o . }}" iri)))
-    (protect (ox:load store ttl :turtle))
+    (ox:update store (string/format "DELETE WHERE {{ <{}> ?p ?o . }}" iri))
+    (ox:load store ttl :turtle)
     (flush-store)))
 
+(defn term-text [term]
+  "The text of an RDF term, as a query row holds it."
+  (get term 1))
+
+(defn test-records [where limit]
+  "The stored test runs that the SPARQL pattern WHERE also matches, newest
+   first, at most LIMIT of them, each as plain values."
+  (map (fn [row]
+         {:sha (term-text (get row :sha))
+          :mode (term-text (get row :mode))
+          :passed (= (term-text (get row :passed)) "true")
+          :clean (= (term-text (get row :clean)) "true")
+          :duration (parse-float (term-text (get row :duration)))
+          :failed_count (parse-int (term-text (get row :failed_count)))
+          :timestamp (parse-float (term-text (get row :timestamp)))})
+       (ox:query store
+         (string/format
+           "SELECT ?sha ?mode ?passed ?clean ?duration ?failed_count ?timestamp
+            WHERE {{
+              ?run a <urn:elle:TestRun> ;
+                   <urn:elle:sha> ?sha ;
+                   <urn:elle:mode> ?mode ;
+                   <urn:elle:passed> ?passed ;
+                   <urn:elle:clean> ?clean ;
+                   <urn:elle:duration> ?duration ;
+                   <urn:elle:failed-count> ?failed_count ;
+                   <urn:elle:timestamp> ?timestamp .
+              {}
+            }}
+            ORDER BY DESC(?timestamp)
+            LIMIT {}" where limit))))
+
+(defn literal-is [variable text]
+  "A SPARQL filter that VARIABLE equals the string TEXT."
+  (string/format "FILTER(?{} = \"{}\")" variable (turtle-escape text)))
+
 (defn call-test-run [arguments]
-  (let* [mode (get arguments "mode")
-         jit-override (get arguments "jit")
+  (let* [[program args] (test-command arguments)
+         mode (get arguments "mode")
          sha (git-sha)
          clean (git-clean?)
-         target (case mode
-                   "smoke" "smoke"
-                   "test"  "test"
-                   "single" (let [path (get arguments "path")]
-                              (when (nil? path)
-                                (error {:error :invalid-params
-                                        :message "single mode requires path parameter"}))
-                              nil)
-                   (error {:error :invalid-params
-                           :message (string/format "unknown mode: {}" mode)}))
-         result (if target
-                   (run-make-target target jit-override)
-                   (let [path (get arguments "path")
-                         elle-bin (or (sys/env "ELLE") "./target/debug/elle")
-                         jit-flag (case jit-override
-                                     "off" "--jit=0"
-                                     "eager" "--jit=1"
-                                     nil "")]
-                     (let* [args (if (empty? jit-flag) @[path] @[jit-flag path])
-                            proc (subprocess/exec elle-bin args)
-                            stdout (port/read-all (get proc :stdout))
-                            stderr (port/read-all (get proc :stderr))
-                            status (subprocess/wait proc)]
-                       {:exit-code (get status :exit-code)
-                        :stdout stdout :stderr stderr :duration 0})))
-         passed (= (get result :exit-code) 0)
-         failures (if passed () (parse-test-failures (get result :stderr)))]
+         result (run program args)
+         passed (= (get result :exit) 0)
+         failures (if passed [] (parse-test-failures (get result :stderr)))]
     (store-test-result sha mode clean passed (get result :duration) failures
                        (get result :stderr))
     (text-content (json/pretty
@@ -1052,90 +1045,50 @@
        :clean clean
        :sha sha}))))
 
-(defn query-test-result [sha mode]
-  "Query stored test result for sha+mode."
-  (let [query (string/format
-                 "SELECT ?passed ?clean ?duration ?failed_count ?timestamp
-                  WHERE {{
-                    <urn:test:{}:{}> <urn:elle:passed> ?passed ;
-                                     <urn:elle:clean> ?clean ;
-                                     <urn:elle:duration> ?duration ;
-                                     <urn:elle:failed-count> ?failed_count ;
-                                     <urn:elle:timestamp> ?timestamp .
-                  }}" sha mode)]
-    (let [[ok? rows] (protect (ox:query store query))]
-      (if (and ok? (not (empty? rows)))
-        (first rows)
-        nil))))
-
 (defn call-test-status [arguments]
   (let* [sha (or (get arguments "sha") (git-sha))
          mode (get arguments "mode")
-         modes (if mode (list mode) (list "smoke" "test"))]
-    (def @results @[])
-    (each m in modes
-      (let [r (query-test-result sha m)]
-        (when r (push results (put r "mode" m)))))
-    (if (empty? results)
-      (text-content (json/pretty {:sha sha :results "no test records found"}))
-      (text-content (json/pretty {:sha sha :results (freeze results)})))))
+         records (test-records (string (literal-is "sha" sha)
+                                       (if mode (literal-is "mode" mode) ""))
+                               100)]
+    (text-content (json/pretty
+      {:sha sha
+       :results (if (empty? records) "no test records found" records)}))))
 
 (defn call-test-history [arguments]
-  (let* [limit (or (get arguments "limit") 10)
-         query (string/format
-                  "SELECT ?sha ?mode ?passed ?clean ?duration ?timestamp
-                   WHERE {{
-                     ?run a <urn:elle:TestRun> ;
-                          <urn:elle:sha> ?sha ;
-                          <urn:elle:mode> ?mode ;
-                          <urn:elle:passed> ?passed ;
-                          <urn:elle:clean> ?clean ;
-                          <urn:elle:duration> ?duration ;
-                          <urn:elle:timestamp> ?timestamp .
-                   }}
-                   ORDER BY DESC(?timestamp)
-                   LIMIT {}" limit)]
-    (let [[ok? rows] (protect (ox:query store query))]
-      (if ok?
-        (text-content (json/pretty rows))
-        (error-content "Failed to query test history")))))
+  (text-content (json/pretty (test-records "" (or (get arguments "limit") 10)))))
+
+(defn gate-refusal [sha]
+  "Why SHA may not be pushed, or nil when it may."
+  (let [records (test-records (string (literal-is "sha" sha) (literal-is "mode" "test")) 1)
+        record (get records 0)]
+    (cond
+      (nil? record)               "no test record for this SHA"
+      (not (get record :passed))  "tests failed"
+      (not (get record :clean))   "worktree was dirty when tests ran"
+      true                        nil)))
 
 (defn call-test-gate [arguments]
   (let* [sha (or (get arguments "sha") (git-sha))
-         result (query-test-result sha "test")]
-    (if (nil? result)
-      (text-content (json/pretty {:ready false :reason "no test record for this SHA"}))
-      (let [passed (get result "passed")
-            clean  (get result "clean")]
-        (cond
-          (not passed)
-           (text-content (json/pretty {:ready false :reason "tests failed"}))
-          (not clean)
-           (text-content (json/pretty {:ready false :reason "worktree was dirty when tests ran"}))
-          true
-           (text-content (json/pretty {:ready true :sha sha})))))))
+         refusal (gate-refusal sha)]
+    (text-content (json/pretty (if refusal
+                                 {:ready false :reason refusal}
+                                 {:ready true :sha sha})))))
 
 (defn call-push [arguments gated]
   (let* [remote (or (get arguments "remote") "origin")
          branch (get arguments "branch")]
     (when (nil? branch)
-      (error {:error :invalid-params :message "missing required parameter: branch"}))
+      (invalid "missing required parameter: branch"))
     (when gated
-      (let* [sha (git-sha)
-             result (query-test-result sha "test")]
-        (when (or (nil? result) (not (get result "passed")) (not (get result "clean")))
-          (let [reason (cond
-                          (nil? result) "no test record for HEAD"
-                          (not (get result "passed")) "tests failed"
-                          true "worktree was dirty")]
-            (error {:error :test-gate-failed
-                    :message (string/format "push blocked: {}" reason)})))))
-    (let* [proc (subprocess/exec "git" @["push" remote branch])
-           stderr (port/read-all (get proc :stderr))
-           status (subprocess/wait proc)]
-      (if (= (get status :exit-code) 0)
+      (let [refusal (gate-refusal (git-sha))]
+        (when refusal
+          (error {:error :test-gate-failed
+                  :message (string "push blocked: " refusal)}))))
+    (let [r (subprocess/system "git" ["push" remote branch])]
+      (if (= (get r :exit) 0)
         (text-content (string/format "pushed {} to {}/{}" (git-sha) remote branch))
-        (error-content (string/format "push failed: {}" stderr))))))
+        (error-content (string/format "push failed: {}" (get r :stderr)))))))
 
 (defn call-push-ready [arguments]
   (call-push arguments true))
@@ -1177,7 +1130,7 @@
   (jsonrpc-result id
     {:protocolVersion "2025-03-26"
      :capabilities {:tools {:listChanged false}}
-     :serverInfo {:name "elle-mcp" :version "0.6.0"}
+     :serverInfo {:name "elle-mcp" :version server-version}
      :instructions "Elle semantic analysis server with RDF knowledge graph and program transformation. Use tools/list to discover available tools."}))
 
 (defn handle-tools-list [id _params]
@@ -1278,7 +1231,7 @@
                   (unless (nil? response)
                     (send-response response)))))))))))
 
-(eprintln "elle-mcp server starting (v0.6.0)")
+(eprintln "elle-mcp server starting (v" server-version ")")
 (eprintln "  store: " store-path)
 
 ; Populate primitives synchronously (fast).
@@ -1294,35 +1247,36 @@
                     :method "notifications/model/populated"
                     :params {:primitives true :rust count}}))))
 
+(defn reanalyze [path]
+  "Analyze the file at PATH again, and announce each function whose
+   signal changed since the analysis the cache held."
+  (let* [key (file-key path)
+         old-analysis (get analysis-cache key)
+         old-sigs (when old-analysis (snapshot-signals old-analysis))]
+    (invalidate-cache key)
+    (let* [new-sigs (snapshot-signals (get-or-analyze key))
+           diff (when old-sigs (diff-signals old-sigs new-sigs))]
+      (when (and diff
+                 (or (not (empty? (get diff :added)))
+                     (not (empty? (get diff :removed)))
+                     (not (empty? (get diff :changed)))))
+        (send-response (build-notification key diff)))
+      (eprintln "  re-analyzed: " key))))
+
 ; Watcher fiber — restarts on crash, capped at 5 attempts.
 (eprintln "  watch: enabled")
 (ev/spawn (fn []
-  (def @restarts 0)
+  (var restarts 0)
   (while (< restarts 5)
     (let [[ok? err] (protect
-            (begin
-              (def @watcher (watch:start "." :filter ".lisp"))
-              (watch:each watcher (fn [event]
+            (watch:each (watch:start "." :filter ".lisp")
+              (fn [event]
                 (let [path (get event :path)]
                   (when (and (string/ends-with? path ".lisp")
                              (contains? |:create :modify| (get event :kind)))
-                    (let [[ok? err] (protect
-                            (begin
-                              (def @old-analysis (get analysis-cache path))
-                              (def @old-sigs (when (not (nil? old-analysis))
-                                              (snapshot-signals old-analysis)))
-                              (invalidate-cache path)
-                              (def @new-analysis (get-or-analyze path))
-                              (def @new-sigs (snapshot-signals new-analysis))
-                              (unless (nil? old-sigs)
-                                (let [diff (diff-signals old-sigs new-sigs)]
-                                  (when (or (not (empty? (get diff :added)))
-                                            (not (empty? (get diff :removed)))
-                                            (not (empty? (get diff :changed))))
-                                    (send-response (build-notification path diff)))))
-                              (eprintln "  re-analyzed: " path)))]
+                    (let [[ok? err] (protect (reanalyze path))]
                       (unless ok?
-                        (eprintln "  watch error for " path ": " (err-msg err))))))))))]
+                        (eprintln "  watch error for " path ": " (err-msg err)))))))))]
       (unless ok?
         (eprintln "  watcher crashed (" (inc restarts) "/5): " (err-msg err))
         (assign restarts (inc restarts))

@@ -1,5 +1,5 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; rust-graph.lisp — extract RDF triples from Rust source files
 ;;
 ;; Reads .rs files, parses them with the syn plugin, and emits ntriples

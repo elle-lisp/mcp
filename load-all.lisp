@@ -1,12 +1,11 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; load-all.lisp — extract Elle + Rust graphs and load into oxigraph store
 ;;
 ;; Runs both extractors and loads their ntriples directly into an
 ;; oxigraph store (no MCP server needed).
 ;;
 ;; Run:  elle tools/load-all.lisp
-(elle/epoch 5)
 
 (def glob-plugin (import "glob"))
 (def do-glob (get glob-plugin :glob))

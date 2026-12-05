@@ -1,5 +1,5 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; test-semantic.lisp — exercise the semantic MCP tools via subprocess
 ;;
 ;; Spawns the MCP server, sends requests, prints results.

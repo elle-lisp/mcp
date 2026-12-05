@@ -1,5 +1,5 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; test-eval.lisp — integration test for the MCP eval tool
 ;;
 ;; Spawns the MCP server, exercises the eval tool contract documented
@@ -10,7 +10,6 @@
 ;;   elle tools/test-eval.lisp                    # uses "elle" in PATH
 ;;   elle tools/test-eval.lisp ./target/debug/elle
 
-(elle/epoch 5)
 
 ; ── Configuration ────────────────────────────────────────────────────────
 

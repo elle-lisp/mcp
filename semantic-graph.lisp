@@ -1,5 +1,5 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; semantic-graph.lisp — extract semantic RDF triples from Elle source files
 ;;
 ;; Uses compile/analyze to emit triples enriched with signal inference,

@@ -1,5 +1,5 @@
+#!/usr/bin/env elle
 (elle/epoch 22)
-;!/usr/bin/env elle
 ;; elle-graph.lisp — extract RDF triples from Elle source files
 ;;
 ;; Reads .lisp files, parses them with read-all, and emits ntriples
@@ -9,7 +9,6 @@
 ;;   elle elle-graph.lisp -- src.lisp lib.lisp ...
 ;;   elle elle-graph.lisp                          # defaults to *.lisp in CWD
 
-(elle/epoch 5)
 (def glob-plugin (import "glob"))
 (def do-glob (get glob-plugin :glob))
 

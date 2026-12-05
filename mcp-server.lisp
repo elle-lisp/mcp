@@ -244,11 +244,55 @@
 (defn error-content [text]
   [{:type "text" :text text :isError true}])
 
+(defn write-message [port msg]
+  "Write MSG to PORT as one JSON line. One port/write carries the line and
+   its newline, and writes to one port go out one at a time, so lines that
+   several fibers write never interleave."
+  (port/write port (string (json/serialize msg) "\n"))
+  (port/flush port))
+
 (defn send-response [response]
-  (println (json/serialize response))
-  (port/flush (*stdout*)))
+  "Answer the connection this fiber serves."
+  (write-message (*stdout*) response))
 
 (def err-msg graph:message-of)
+
+; ── Connections and notifications ────────────────────────────────────────
+; A notification has no caller, so it goes to every open connection, not
+; to *stdout*: the fibers that send one run outside every connection.
+; Stdio mode holds one connection, the process's stdout.
+
+(def connections @[])
+
+; The populated notification once population has ended, nil before. A
+; connection that opens later gets it at once. Neither setting it and
+; reading the connections, nor adding a connection and reading it, yields
+; in between, so each connection gets it exactly once.
+(def @populated nil)
+
+(defn notify [port msg]
+  "Send notification MSG to PORT. A failed write is logged; the
+   connection's read loop ends it."
+  (let [[ok? err] (protect (write-message port msg))]
+    (unless ok?
+      (eprintln "notification lost: " (err-msg err)))))
+
+(defn notify-all [msg]
+  "Send notification MSG to every open connection."
+  (each port in (freeze connections)
+    (notify port msg)))
+
+(defn open-connection [port]
+  "Add the output PORT of a new connection, and send it populated when
+   population has already ended."
+  (push connections port)
+  (when populated
+    (notify port populated)))
+
+(defn close-connection [port]
+  "Drop the output PORT of a connection whose read loop has ended."
+  (let [i (find-index (fn [p] (= p port)) connections)]
+    (when i (remove connections i))))
 
 ; ── Tool definitions ─────────────────────────────────────────────────────
 
@@ -1169,9 +1213,9 @@
 ;; `tcp://addr:port`) the server accepts connections on a socket, so several
 ;; clients can share ONE elle process. Each connection runs the same
 ;; line loop in its own fiber; `parameterize` rebinds *stdin*/*stdout* to the
-;; connection's ports (print/println respect that rebinding — stdlib.lisp),
-;; and parameter frames are per-fiber, so concurrent connections don't
-;; interfere.
+;; connection's ports, and parameter frames are per-fiber, so a response
+;; goes to the connection that asked. A notification goes to every open
+;; connection through notify-all.
 (defn parse-tcp-listen [spec]
   "Parse tcp://addr:port into a listen map."
   (let [rest (string/replace spec "tcp://" "")
@@ -1213,24 +1257,27 @@
   (protect (json/parse line)))
 
 (defn serve-connection [in-port out-port]
-  "JSON-RPC line loop over one connection (stdio or a socket stream)."
-  (parameterize ((*stdin* in-port) (*stdout* out-port))
-    (forever
-      (let [line (port/read-line (*stdin*))]
-        (when (nil? line)
-          (eprintln "connection closed")
-          (break))
-        (if (> (length line) 10000000)
-          (send-response (jsonrpc-error nil -32600 "request too large"))
-          (unless (empty? line)
-            (let [[ok? msg] (parse-request line)]
-              (if (not ok?)
-                (begin
-                  (eprintln "JSON parse error: " (err-msg msg))
-                  (send-response (jsonrpc-error nil -32700 "parse error")))
-                (let [response (handle-request msg)]
-                  (unless (nil? response)
-                    (send-response response)))))))))))
+  "JSON-RPC line loop over one connection (stdio or a socket stream). The
+   connection receives notifications while the loop runs."
+  (open-connection out-port)
+  (defer (close-connection out-port)
+    (parameterize ((*stdin* in-port) (*stdout* out-port))
+      (forever
+        (let [line (port/read-line (*stdin*))]
+          (when (nil? line)
+            (eprintln "connection closed")
+            (break))
+          (if (> (length line) 10000000)
+            (send-response (jsonrpc-error nil -32600 "request too large"))
+            (unless (empty? line)
+              (let [[ok? msg] (parse-request line)]
+                (if (not ok?)
+                  (begin
+                    (eprintln "JSON parse error: " (err-msg msg))
+                    (send-response (jsonrpc-error nil -32700 "parse error")))
+                  (let [response (handle-request msg)]
+                    (unless (nil? response)
+                      (send-response response))))))))))))
 
 (eprintln "elle-mcp server starting (v" server-version ")")
 (eprintln "  store: " store-path)
@@ -1244,9 +1291,10 @@
 (ev/spawn (fn []
   (let [count (populate-rust)]
     (eprintln "  rust: " count " files loaded")
-    (send-response {:jsonrpc "2.0"
-                    :method "notifications/model/populated"
-                    :params {:primitives true :rust count}}))))
+    (assign populated {:jsonrpc "2.0"
+                       :method "notifications/model/populated"
+                       :params {:primitives true :rust count}})
+    (notify-all populated))))
 
 (defn reanalyze [path]
   "Analyze the file at PATH again, and announce each function whose
@@ -1261,7 +1309,7 @@
                  (or (not (empty? (get diff :added)))
                      (not (empty? (get diff :removed)))
                      (not (empty? (get diff :changed)))))
-        (send-response (build-notification key diff)))
+        (notify-all (build-notification key diff)))
       (eprintln "  re-analyzed: " key))))
 
 ; Watcher fiber — restarts on crash, capped at 5 attempts.

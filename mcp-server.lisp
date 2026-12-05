@@ -1,31 +1,31 @@
 #!/usr/bin/env elle
-(elle/epoch 8)
+(elle/epoch 22)
 
-## mcp-server.lisp — MCP server: RDF knowledge graph + semantic analysis
-##
-## Tools exposed:
-##   ping             — verify the server is alive
-##   sparql_query     — execute SPARQL SELECT / ASK / CONSTRUCT
-##   sparql_update    — execute SPARQL UPDATE
-##   load_rdf         — load RDF data from a string
-##   dump_rdf         — serialize the store to a string
-##   analyze_file     — analyze an Elle file and populate the graph
-##   portrait         — semantic portrait of a function or module
-##   signal_query     — find functions by signal property
-##   impact           — assess the impact of changing a function
-##   verify_invariants — check project invariants
-##   compile_rename   — binding-aware rename
-##   compile_extract  — extract a line range into a new function
-##   compile_parallelize — check if functions can safely run in parallel
-##   trace            — trace an Elle function through primitives into Rust
-##
-## Usage:
-##   elle mcp-server.lisp                        # store in .elle-mcp/store/
-##   elle mcp-server.lisp -- /path/to/store      # explicit store path
-##   ELLE_MCP_STORE=/path/to/store elle mcp-server.lisp
+;; mcp-server.lisp — MCP server: RDF knowledge graph + semantic analysis
+;;
+;; Tools exposed:
+;;   ping             — verify the server is alive
+;;   sparql_query     — execute SPARQL SELECT / ASK / CONSTRUCT
+;;   sparql_update    — execute SPARQL UPDATE
+;;   load_rdf         — load RDF data from a string
+;;   dump_rdf         — serialize the store to a string
+;;   analyze_file     — analyze an Elle file and populate the graph
+;;   portrait         — semantic portrait of a function or module
+;;   signal_query     — find functions by signal property
+;;   impact           — assess the impact of changing a function
+;;   verify_invariants — check project invariants
+;;   compile_rename   — binding-aware rename
+;;   compile_extract  — extract a line range into a new function
+;;   compile_parallelize — check if functions can safely run in parallel
+;;   trace            — trace an Elle function through primitives into Rust
+;;
+;; Usage:
+;;   elle mcp-server.lisp                        # store in .elle-mcp/store/
+;;   elle mcp-server.lisp -- /path/to/store      # explicit store path
+;;   ELLE_MCP_STORE=/path/to/store elle mcp-server.lisp
 
-# ── Stdio + imports ──────────────────────────────────────────────────────
-# Capture ports before plugin imports (RocksDB may redirect fds).
+; ── Stdio + imports ──────────────────────────────────────────────────────
+; Capture ports before plugin imports (RocksDB may redirect fds).
 
 (def saved-stdin  (*stdin*))
 (def saved-stdout (*stdout*))
@@ -36,7 +36,7 @@
 (def portrait-lib ((import "std/portrait")))
 (def rdf ((import "std/rdf/elle")))
 
-# syn plugin is optional — Rust graph features are disabled without it.
+; syn plugin is optional — Rust graph features are disabled without it.
 (def @syn nil)
 (def @rust-rdf nil)
 (let [[ok? s] (protect (import "plugin/syn"))]
@@ -44,12 +44,12 @@
     (assign syn s)
     (assign rust-rdf ((import "std/rdf/rust") syn))))
 
-# ── Watch + UUID libraries ──────────────────────────────────────────────
+; ── Watch + UUID libraries ──────────────────────────────────────────────
 
 (def watch ((import "std/watch")))
 (def uuid-lib ((import "std/uuid")))
 
-# ── Store initialization ─────────────────────────────────────────────────
+; ── Store initialization ─────────────────────────────────────────────────
 
 (def cli-args (drop 1 (sys/args)))
 
@@ -72,9 +72,9 @@
 (def store-path
   (let [rest (remove-listen-flags (sys/args))]
     (cond
-      ((not (empty? rest))        (first rest))
-      ((sys/env "ELLE_MCP_STORE") (sys/env "ELLE_MCP_STORE"))
-      (true                       ".elle-mcp/store"))))
+      (not (empty? rest))        (first rest)
+      (sys/env "ELLE_MCP_STORE") (sys/env "ELLE_MCP_STORE")
+      true                       ".elle-mcp/store")))
 
 (defn nuke-store [path]
   "Delete a corrupt store directory so it can be recreated fresh.
@@ -109,7 +109,7 @@
 (defn flush-store []
   (ox:store-flush store))
 
-# ── Graph population ─────────────────────────────────────────────────────
+; ── Graph population ─────────────────────────────────────────────────────
 
 (defn populate-primitives []
   "Load Elle primitive triples into the RDF store."
@@ -155,7 +155,7 @@
   (ox:load store (rdf:file analysis path) :ntriples)
   (flush-store))
 
-# ── Analysis cache ───────────────────────────────────────────────────────
+; ── Analysis cache ───────────────────────────────────────────────────────
 
 (def analysis-cache @{})
 (def analyzing-map @{})
@@ -181,7 +181,7 @@
   "Remove a path from the analysis cache so it is re-analyzed on next access."
   (put analysis-cache path nil))
 
-# ── Eval handle table ───────────────────────────────────────────────────
+; ── Eval handle table ───────────────────────────────────────────────────
 
 (def eval-handles @{})
 
@@ -220,7 +220,7 @@
     :@set    {:count (length val)}
     nil))
 
-# ── Signal diff (for watch notifications) ────────────────────────────────
+; ── Signal diff (for watch notifications) ────────────────────────────────
 
 (defn snapshot-signals [analysis]
   "Build a map of function-name -> signal struct for diff comparison."
@@ -266,11 +266,11 @@
             :functions_removed (get diff :removed)
             :signal_changes (freeze changes)}})
 
-# ── Rebind stdio after imports ───────────────────────────────────────────
+; ── Rebind stdio after imports ───────────────────────────────────────────
 
 (parameterize ((*stdin* saved-stdin) (*stdout* saved-stdout) (*stderr* saved-stderr))
 
-# ── JSON-RPC helpers ─────────────────────────────────────────────────────
+; ── JSON-RPC helpers ─────────────────────────────────────────────────────
 
 (defn jsonrpc-result [id result]
   {:jsonrpc "2.0" :id id :result result})
@@ -299,7 +299,7 @@
   (each x in coll (assign result (pair x result)))
   result)
 
-# ── Tool definitions ─────────────────────────────────────────────────────
+; ── Tool definitions ─────────────────────────────────────────────────────
 
 (def tool-ping
   {:name "ping"
@@ -431,7 +431,7 @@
                                            :description "Wall-clock timeout in milliseconds (default: 10000; 0 to disable)"}}
                  :required ["lambda"]}})
 
-# ── SPARQL tool handlers ─────────────────────────────────────────────────
+; ── SPARQL tool handlers ─────────────────────────────────────────────────
 
 (defn call-sparql-query [arguments]
   (let [query (get arguments "query")]
@@ -439,12 +439,12 @@
       (error {:error :invalid-params :message "missing required parameter: query"}))
     (let [[ok? result] (protect (ev/timeout 30 (fn [] (ox:query store query))))]
       (cond
-        ((not ok?)     (error-content (string/format "SPARQL error: {}" (err-msg result))))
-        ((nil? result) (error-content "SPARQL query timed out after 30 seconds"))
-        (true          (text-content (cond
-                         ((boolean? result) (if result "true" "false"))
-                         ((array? result)   (if (empty? result) "No results." (json/pretty result)))
-                         (true              (string result)))))))))
+        (not ok?)     (error-content (string/format "SPARQL error: {}" (err-msg result)))
+        (nil? result) (error-content "SPARQL query timed out after 30 seconds")
+        true          (text-content (cond
+                         (boolean? result) (if result "true" "false")
+                         (array? result)   (if (empty? result) "No results." (json/pretty result))
+                         true              (string result)))))))
 
 (defn call-sparql-update [arguments]
   (let [update-str (get arguments "update")]
@@ -474,7 +474,7 @@
       (text-content result)
       (error-content (string/format "Dump error: {}" (err-msg result))))))
 
-# ── Semantic tool handlers ───────────────────────────────────────────────
+; ── Semantic tool handlers ───────────────────────────────────────────────
 
 (defn call-analyze-file [arguments]
   (def @path (get arguments "path"))
@@ -496,11 +496,11 @@
     (def @name (get sym :name))
     (when-ok [sig (compile/signal analysis (keyword name))]
       (cond
-        ((get sig :silent)                         (push silent-names name))
-        ((not (empty? (get sig :propagates)))      (push delegating-names name))
-        ((get sig :io)                             (push io-names name))
-        ((get sig :yields)                         (push yielding-names name))
-        (true                                      (push io-names name)))
+        (get sig :silent)                         (push silent-names name)
+        (not (empty? (get sig :propagates)))      (push delegating-names name)
+        (get sig :io)                             (push io-names name)
+        (get sig :yields)                         (push yielding-names name)
+        true                                      (push io-names name))
 
       (when-ok [caps (compile/captures analysis (keyword name))]
         (when-ok [callees (compile/callees analysis (keyword name))]
@@ -651,7 +651,7 @@
   (text-content (string (string/format "Invariant check: {} passed, {} failed\n\n"
     pass-count fail-count) (freeze out))))
 
-# ── Transformation tool handlers ─────────────────────────────────────────
+; ── Transformation tool handlers ─────────────────────────────────────────
 
 (defn call-compile-rename [arguments]
   (def @path (get arguments "path"))
@@ -676,7 +676,7 @@
   (text-content (json/serialize
     (compile/parallelize analysis (map keyword (get arguments "functions"))))))
 
-# ── Trace tool handler ────────────────────────────────────────────────────
+; ── Trace tool handler ────────────────────────────────────────────────────
 
 (defn rdf-val [term]
   "Extract the value from an RDF term like [\"literal\" \"x\"] or [\"iri\" \"x\"]."
@@ -738,7 +738,7 @@
     (def @callee-line (or (get callee :line) "?"))
     (def @callee-tail (or (get callee :tail) false))
 
-    # Check if this callee is a primitive with a Rust implementation
+    ; Check if this callee is a primitive with a Rust implementation
     (def @impl-rows (ox:query store
       (string/format "SELECT ?impl ?file ?line WHERE {{
          <urn:elle:fn:{}> <urn:elle:implemented-by> ?impl .
@@ -751,19 +751,19 @@
       callee-name callee-line callee-tail elle-fn-iri))
 
     (if (empty? impl-rows)
-      # Not a primitive — it's an Elle-defined function, show its signal
+      ; Not a primitive — it's an Elle-defined function, show its signal
       (when-ok [sig (compile/signal analysis (keyword callee-name))]
         (push out (string/format "         signal: {}\n"
           (if (get sig :silent) "silent"
             (string/join (map string (->list (get sig :bits))) ", ")))))
 
-      # Primitive — trace into Rust
+      ; Primitive — trace into Rust
       (each impl-row in impl-rows
         (def @impl-iri (rdf-val (get impl-row :impl)))
         (def @rust-file (when (get impl-row :file) (rdf-val (get impl-row :file))))
         (def @rust-line (when (get impl-row :line) (rdf-val (get impl-row :line))))
 
-        # Extract the Rust function name from the IRI
+        ; Extract the Rust function name from the IRI
         (def @rust-name-rows (ox:query store
           (string/format "SELECT ?name WHERE {{ <{}> <urn:rust:name> ?name }}" impl-iri)))
         (def @rust-name (if (empty? rust-name-rows)
@@ -775,13 +775,13 @@
           (push out (string/format " {}:{}" rust-file (or rust-line "?"))))
         (push out (string/format "  <{}>\n" impl-iri))
 
-        # Trace deeper into Rust calls
+        ; Trace deeper into Rust calls
         (def @children (query-rust-callees impl-iri 0 max-depth))
         (push out (format-rust-tree children "         ")))))
 
   (text-content (freeze out)))
 
-# ── Eval tool handler ──────────────────────────────────────────────────
+; ── Eval tool handler ──────────────────────────────────────────────────
 
 (defn call-eval [arguments]
   (let* [lambda-src (get arguments "lambda")
@@ -791,14 +791,14 @@
     (when (nil? lambda-src)
       (error {:error :invalid-params :message "missing required parameter: lambda"}))
 
-    # Parse the lambda source
+    ; Parse the lambda source
     (def @parsed nil)
     (let [[ok? val] (protect (read lambda-src))]
       (if ok? (assign parsed val)
         (error {:error :parse-error
                 :message (string "cannot parse lambda: " (err-msg val))})))
 
-    # Eval to get a callable value
+    ; Eval to get a callable value
     (def @callable nil)
     (let [[ok? val] (protect (eval parsed))]
       (if ok? (assign callable val)
@@ -810,26 +810,26 @@
               :message (string "lambda must evaluate to a callable, got "
                          (type-of callable))}))
 
-    # Resolve input handles
+    ; Resolve input handles
     (def @input-vals @[])
     (each id in input-ids
       (push input-vals (handle-get id)))
 
-    # Arity check for closures
+    ; Arity check for closures
     (when (= (type-of callable) :closure)
       (let [a (arity callable)
             n (length input-ids)]
         (cond
-          ((nil? a)     nil)
-          ((integer? a) (unless (= a n)
+          (nil? a)     nil
+          (integer? a) (unless (= a n)
                           (error {:error :arity-mismatch
-                                  :message (string "lambda expects " a " args, got " n)})))
-          (true         (unless (>= n (first a))
+                                  :message (string "lambda expects " a " args, got " n)}))
+          true         (unless (>= n (first a))
                           (error {:error :arity-mismatch
                                   :message (string "lambda expects at least "
-                                             (first a) " args, got " n)}))))))
+                                             (first a) " args, got " n)})))))
 
-    # Set up temp files for I/O capture
+    ; Set up temp files for I/O capture
     (file/mkdir-all ".elle-mcp")
     (let* [eval-id (uuid-lib:v4)
            out-path (string ".elle-mcp/eval-" eval-id "-out")
@@ -840,7 +840,7 @@
                (protect (file/delete out-path))
                (protect (file/delete err-path)))
 
-        # Execute with I/O capture and optional timeout
+        ; Execute with I/O capture and optional timeout
         (let* [input-list (freeze input-vals)
                thunk (fn []
                         (parameterize ((*stdout* out-port) (*stderr* err-port))
@@ -854,13 +854,13 @@
                                  [p-ok? p-val]))
                duration-ns (int (* (- (clock/monotonic) start) 1000000000))]
 
-          # Flush and close captured I/O ports
+          ; Flush and close captured I/O ports
           (protect (port/flush out-port))
           (protect (port/flush err-port))
           (protect (port/close out-port))
           (protect (port/close err-port))
 
-          # Read captured output
+          ; Read captured output
           (def @stdout-text "")
           (def @stderr-text "")
           (let [[rd-ok? rd-val] (protect (file/read out-path))]
@@ -868,7 +868,7 @@
           (let [[rd-ok? rd-val] (protect (file/read err-path))]
             (when rd-ok? (assign stderr-text rd-val)))
 
-          # Build response
+          ; Build response
           (let* [handle (handle-put result)
                  kind (value-kind result (not ok?))
                  shape (if ok?
@@ -885,7 +885,7 @@
                :duration_ns duration-ns
                :fibers []}))))))))
 
-# ── Test orchestration ───────────────────────────────────────────────────
+; ── Test orchestration ───────────────────────────────────────────────────
 
 (def tool-test-run
   {:name "test_run"
@@ -937,13 +937,13 @@
                               :branch {:type "string" :description "Branch name"}}
                  :required ["branch"]}})
 
-# ── Aggregate all tools ──────────────────────────────────────────────────
-#
-# Must come after every (def tool-* ...) form: the surrounding
-# (parameterize ...) body is analyzed sequentially, not as a letrec,
-# so forward references to tools defined later would fail with
-# "undefined variable: tool-..." (surfacing as a poison node at the
-# array-literal expansion site).
+; ── Aggregate all tools ──────────────────────────────────────────────────
+;
+; Must come after every (def tool-* ...) form: the surrounding
+; (parameterize ...) body is analyzed sequentially, not as a letrec,
+; so forward references to tools defined later would fail with
+; "undefined variable: tool-..." (surfacing as a poison node at the
+; array-literal expansion site).
 
 (def all-tools
   [tool-ping tool-sparql-query tool-sparql-update tool-load-rdf tool-dump-rdf
@@ -953,7 +953,7 @@
    tool-test-run tool-test-status tool-test-history tool-test-gate
    tool-push-ready tool-push-wip])
 
-# ── Test orchestration handlers ──────────────────────────────────────────
+; ── Test orchestration handlers ──────────────────────────────────────────
 
 (defn git-sha []
   "Get current HEAD SHA."
@@ -1020,8 +1020,8 @@
                duration timestamp
                (length failures)
                (turtle-escape trunc-stderr))]
-    # Delete old result for this sha+mode, then insert new.
-    # Both are FFI calls (no yield), so the gap is crash-only.
+    ; Delete old result for this sha+mode, then insert new.
+    ; Both are FFI calls (no yield), so the gap is crash-only.
     (protect (ox:update store
       (string/format "DELETE WHERE {{ <{}> ?p ?o . }}" iri)))
     (protect (ox:load store ttl :turtle))
@@ -1125,12 +1125,12 @@
       (let [passed (get result "passed")
             clean  (get result "clean")]
         (cond
-          ((not passed)
-           (text-content (json/pretty {:ready false :reason "tests failed"})))
-          ((not clean)
-           (text-content (json/pretty {:ready false :reason "worktree was dirty when tests ran"})))
-          (true
-           (text-content (json/pretty {:ready true :sha sha}))))))))
+          (not passed)
+           (text-content (json/pretty {:ready false :reason "tests failed"}))
+          (not clean)
+           (text-content (json/pretty {:ready false :reason "worktree was dirty when tests ran"}))
+          true
+           (text-content (json/pretty {:ready true :sha sha})))))))
 
 (defn call-push [arguments gated]
   (let* [remote (or (get arguments "remote") "origin")
@@ -1142,9 +1142,9 @@
              result (query-test-result sha "test")]
         (when (or (nil? result) (not (get result "passed")) (not (get result "clean")))
           (let [reason (cond
-                          ((nil? result) "no test record for HEAD")
-                          ((not (get result "passed")) "tests failed")
-                          (true "worktree was dirty"))]
+                          (nil? result) "no test record for HEAD"
+                          (not (get result "passed")) "tests failed"
+                          true "worktree was dirty")]
             (error {:error :test-gate-failed
                     :message (string/format "push blocked: {}" reason)})))))
     (let* [proc (subprocess/exec "git" @["push" remote branch])
@@ -1160,7 +1160,7 @@
 (defn call-push-wip [arguments]
   (call-push arguments false))
 
-# ── Tool dispatch ────────────────────────────────────────────────────────
+; ── Tool dispatch ────────────────────────────────────────────────────────
 
 (defn dispatch-tool [name arguments]
   (case name
@@ -1188,7 +1188,7 @@
     (error {:error :method-not-found
             :message (string/format "unknown tool: {}" name)})))
 
-# ── MCP method dispatch ─────────────────────────────────────────────────
+; ── MCP method dispatch ─────────────────────────────────────────────────
 
 (defn handle-initialize [id _params]
   (jsonrpc-result id
@@ -1227,15 +1227,15 @@
         "tools/call"  (handle-tools-call id params)
         (jsonrpc-error id -32601 (string/format "method not found: {}" method))))))
 
-# ── Main loop ────────────────────────────────────────────────────────────
+; ── Main loop ────────────────────────────────────────────────────────────
 
-## Transport: stdio by default. With `--listen unix:///path` (or
-## `tcp://addr:port`) the server accepts connections on a socket, so several
-## clients can share ONE elle process. Each connection runs the same
-## line loop in its own fiber; `parameterize` rebinds *stdin*/*stdout* to the
-## connection's ports (print/println respect that rebinding — stdlib.lisp),
-## and parameter frames are per-fiber, so concurrent connections don't
-## interfere.
+;; Transport: stdio by default. With `--listen unix:///path` (or
+;; `tcp://addr:port`) the server accepts connections on a socket, so several
+;; clients can share ONE elle process. Each connection runs the same
+;; line loop in its own fiber; `parameterize` rebinds *stdin*/*stdout* to the
+;; connection's ports (print/println respect that rebinding — stdlib.lisp),
+;; and parameter frames are per-fiber, so concurrent connections don't
+;; interfere.
 (defn parse-tcp-listen [spec]
   "Parse tcp://addr:port into a listen map."
   (let [rest (string/replace spec "tcp://" "")
@@ -1253,12 +1253,12 @@
       (assign i (+ i 1)))
     (when (not (nil? out))
       (cond
-        ((string/starts-with? out "unix://")
-         {:kind :unix :path (string/replace out "unix://" "")})
-        ((string/starts-with? out "tcp://")
-         (parse-tcp-listen out))
-        (true
-         (error {:error :bad-listen :message out}))))))
+        (string/starts-with? out "unix://")
+         {:kind :unix :path (string/replace out "unix://" "")}
+        (string/starts-with? out "tcp://")
+         (parse-tcp-listen out)
+        true
+         (error {:error :bad-listen :message out})))))
 
 (defn serve-connection [in-port out-port]
   "JSON-RPC line loop over one connection (stdio or a socket stream)."
@@ -1283,12 +1283,12 @@
 (eprintln "elle-mcp server starting (v0.6.0)")
 (eprintln "  store: " store-path)
 
-# Populate primitives synchronously (fast).
+; Populate primitives synchronously (fast).
 (populate-primitives)
 (eprintln "  primitives: loaded")
 
-# Rust population runs as a concurrent fiber — yields between files so
-# the stdin loop remains responsive throughout.
+; Rust population runs as a concurrent fiber — yields between files so
+; the stdin loop remains responsive throughout.
 (ev/spawn (fn []
   (let [count (populate-rust)]
     (eprintln "  rust: " count " files loaded")
@@ -1296,7 +1296,7 @@
                     :method "notifications/model/populated"
                     :params {:primitives true :rust count}}))))
 
-# Watcher fiber — restarts on crash, capped at 5 attempts.
+; Watcher fiber — restarts on crash, capped at 5 attempts.
 (eprintln "  watch: enabled")
 (ev/spawn (fn []
   (def @restarts 0)
@@ -1330,8 +1330,8 @@
         (assign restarts (inc restarts))
         (ev/sleep 1))))))
 
-## Dispatch: stdio mode runs the loop on the process ports; listen mode
-## accepts connections and serves each in its own fiber.
+;; Dispatch: stdio mode runs the loop on the process ports; listen mode
+;; accepts connections and serves each in its own fiber.
 (def listen (find-listen))
 
 (if (nil? listen)
@@ -1348,4 +1348,4 @@
                    (tcp/accept listener))]
         (ev/spawn (fn [] (serve-connection conn conn)))))))
 
-) # end parameterize
+) ; end parameterize

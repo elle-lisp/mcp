@@ -1,13 +1,13 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## elle-graph.lisp — extract RDF triples from Elle source files
-##
-## Reads .lisp files, parses them with read-all, and emits ntriples
-## describing top-level definitions (def, defn, defmacro, import).
-##
-## Usage:
-##   elle elle-graph.lisp -- src.lisp lib.lisp ...
-##   elle elle-graph.lisp                          # defaults to *.lisp in CWD
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; elle-graph.lisp — extract RDF triples from Elle source files
+;;
+;; Reads .lisp files, parses them with read-all, and emits ntriples
+;; describing top-level definitions (def, defn, defmacro, import).
+;;
+;; Usage:
+;;   elle elle-graph.lisp -- src.lisp lib.lisp ...
+;;   elle elle-graph.lisp                          # defaults to *.lisp in CWD
 
 (elle/epoch 5)
 (def glob-plugin (import "glob"))
@@ -15,12 +15,12 @@
 
 (def args (drop 1 (sys/args)))
 
-# map to list — workaround for VM bug (see bug-repro.lisp)
+; map to list — workaround for VM bug (see bug-repro.lisp)
 (def files
   (map (fn [f] f)
        (if (empty? args) (do-glob "*.lisp") args)))
 
-# ── Triple emitter ───────────────────────────────────────────────────
+; ── Triple emitter ───────────────────────────────────────────────────
 
 (def out @"")
 
@@ -62,13 +62,13 @@
 (defn elle-iri [kind name]
   (iri (string/format "{}:{}:{}" ns kind (encode-name (string name)))))
 
-# ── Form processors ─────────────────────────────────────────────────
+; ── Form processors ─────────────────────────────────────────────────
 
 (defn process-def [form file]
   "Process (def name value) or (def name). Skip destructuring patterns."
   (when (>= (length form) 2)
     (let [name-form (get (drop 1 form) 0)]
-      # Only emit for simple symbol bindings, not destructuring
+      ; Only emit for simple symbol bindings, not destructuring
       (when (symbol? name-form)
         (let* [name (string name-form)
                subj (elle-iri "def" name)]
@@ -95,7 +95,7 @@
       (each p in param-names
         (triple subj (iri (string/format "{}:param" ns)) (lit p)))
 
-      # Check for docstring (string as 3rd element, before body)
+      ; Check for docstring (string as 3rd element, before body)
       (when (>= (length parts) 4)
         (let [maybe-doc (get parts 2)]
           (when (string? maybe-doc)
@@ -124,7 +124,7 @@
           (triple subj (iri (string/format "{}:path" ns)) (lit path))
           (triple subj (iri (string/format "{}:file" ns)) (lit file)))))))
 
-# ── Main ─────────────────────────────────────────────────────────────
+; ── Main ─────────────────────────────────────────────────────────────
 
 (each file in files
   (let [[ok? src] (protect (file/read file))]

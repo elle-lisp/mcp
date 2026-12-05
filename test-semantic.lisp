@@ -1,8 +1,8 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## test-semantic.lisp — exercise the semantic MCP tools via subprocess
-##
-## Spawns the MCP server, sends requests, prints results.
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; test-semantic.lisp — exercise the semantic MCP tools via subprocess
+;;
+;; Spawns the MCP server, sends requests, prints results.
 
 (defn make-request [id method params]
   (json/serialize {:jsonrpc "2.0" :id id :method method :params params}))
@@ -18,7 +18,7 @@
     (when content
       (get (get content 0) "text"))))
 
-# ── Spawn the server ────────────────────────────────────────────────────
+; ── Spawn the server ────────────────────────────────────────────────────
 
 (def @proc (subprocess/exec "tools/run-elle.sh"
   ["tools/mcp-server.lisp"]
@@ -36,7 +36,7 @@
   (when (not (nil? line))
     (parse-response line)))
 
-# ── Initialize ──────────────────────────────────────────────────────────
+; ── Initialize ──────────────────────────────────────────────────────────
 
 (send 1 "initialize" {})
 (def @init (recv))
@@ -44,7 +44,7 @@
          (get (get (get init "result") "serverInfo") "version"))
 (println)
 
-# ── Analyze a file ──────────────────────────────────────────────────────
+; ── Analyze a file ──────────────────────────────────────────────────────
 
 (send 2 "tools/call" {"name" "analyze_file"
                        "arguments" {"path" "examples/signals.lisp"}})
@@ -53,7 +53,7 @@
 (println (get-text r2))
 (println)
 
-# ── Module portrait ─────────────────────────────────────────────────────
+; ── Module portrait ─────────────────────────────────────────────────────
 
 (send 3 "tools/call" {"name" "portrait"
                        "arguments" {"path" "examples/signals.lisp"}})
@@ -62,7 +62,7 @@
 (println (get-text r3))
 (println)
 
-# ── Function portrait ───────────────────────────────────────────────────
+; ── Function portrait ───────────────────────────────────────────────────
 
 (send 4 "tools/call" {"name" "portrait"
                        "arguments" {"path" "examples/signals.lisp"
@@ -72,7 +72,7 @@
 (println (get-text r4))
 (println)
 
-# ── Signal query ────────────────────────────────────────────────────────
+; ── Signal query ────────────────────────────────────────────────────────
 
 (send 5 "tools/call" {"name" "signal_query"
                        "arguments" {"path" "examples/signals.lisp"
@@ -82,7 +82,7 @@
 (println (get-text r5))
 (println)
 
-# ── Impact ──────────────────────────────────────────────────────────────
+; ── Impact ──────────────────────────────────────────────────────────────
 
 (send 6 "tools/call" {"name" "impact"
                        "arguments" {"path" "examples/functions.lisp"
@@ -91,7 +91,7 @@
 (println "── impact: letter-grade ──")
 (println (get-text r6))
 
-# ── Cleanup ─────────────────────────────────────────────────────────────
+; ── Cleanup ─────────────────────────────────────────────────────────────
 
 (subprocess/kill proc)
 (println)

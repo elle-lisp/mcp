@@ -1,13 +1,13 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## semantic-graph.lisp — extract semantic RDF triples from Elle source files
-##
-## Uses compile/analyze to emit triples enriched with signal inference,
-## capture analysis, call graph edges, and composition properties.
-## Delegates triple generation to lib/rdf.lisp.
-##
-## Usage:
-##   elle tools/semantic-graph.lisp -- file1.lisp file2.lisp ...
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; semantic-graph.lisp — extract semantic RDF triples from Elle source files
+;;
+;; Uses compile/analyze to emit triples enriched with signal inference,
+;; capture analysis, call graph edges, and composition properties.
+;; Delegates triple generation to lib/rdf.lisp.
+;;
+;; Usage:
+;;   elle tools/semantic-graph.lisp -- file1.lisp file2.lisp ...
 
 (def rdf ((import "std/rdf/elle")))
 
@@ -17,9 +17,9 @@
   (println "usage: elle tools/semantic-graph.lisp -- file1.lisp ...")
   (exit 1))
 
-# ── Main ────────────────────────────────────────────────────────────────
+; ── Main ────────────────────────────────────────────────────────────────
 
-# Emit Rust primitives first so elle:calls edges resolve
+; Emit Rust primitives first so elle:calls edges resolve
 (def @out @"")
 (push out (rdf:primitives))
 (eprintln (string/format "emitted {} Rust primitives" (length (compile/primitives))))

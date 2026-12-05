@@ -1,30 +1,30 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## test-eval.lisp — integration test for the MCP eval tool
-##
-## Spawns the MCP server, exercises the eval tool contract documented
-## in docs/mcp-eval.md.  Counter-factual: these tests must FAIL before
-## the eval tool is implemented, and PASS after.
-##
-## Usage:
-##   elle tools/test-eval.lisp                    # uses "elle" in PATH
-##   elle tools/test-eval.lisp ./target/debug/elle
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; test-eval.lisp — integration test for the MCP eval tool
+;;
+;; Spawns the MCP server, exercises the eval tool contract documented
+;; in docs/mcp-eval.md.  Counter-factual: these tests must FAIL before
+;; the eval tool is implemented, and PASS after.
+;;
+;; Usage:
+;;   elle tools/test-eval.lisp                    # uses "elle" in PATH
+;;   elle tools/test-eval.lisp ./target/debug/elle
 
 (elle/epoch 5)
 
-# ── Configuration ────────────────────────────────────────────────────────
+; ── Configuration ────────────────────────────────────────────────────────
 
 (def test-args (sys/args))
 
 (def elle-bin
   (cond
-    ((not (empty? test-args)) (first test-args))
-    ((sys/env "ELLE_BIN")     (sys/env "ELLE_BIN"))
-    (true                     "elle")))
+    (not (empty? test-args)) (first test-args)
+    (sys/env "ELLE_BIN")     (sys/env "ELLE_BIN")
+    true                     "elle"))
 
 (def test-store "./target/elle-eval-test-store")
 
-# ── Test harness ─────────────────────────────────────────────────────────
+; ── Test harness ─────────────────────────────────────────────────────────
 
 (def @pass-count 0)
 (def @fail-count 0)
@@ -44,7 +44,7 @@
   (let [[ok? _] (protect (subprocess/system "rm" ["-rf" path]))]
     nil))
 
-# ── JSON-RPC I/O helpers ────────────────────────────────────────────────
+; ── JSON-RPC I/O helpers ────────────────────────────────────────────────
 
 (def @notification-buffer @[])
 
@@ -84,7 +84,7 @@
   "Parse the eval tool's JSON payload."
   (json/parse (tool-text response)))
 
-# ── Main ────────────────────────────────────────────────────────────────
+; ── Main ────────────────────────────────────────────────────────────────
 
 (println "── MCP eval tool integration test ──")
 (println "  elle-bin:  " elle-bin)
@@ -97,7 +97,7 @@
 (def pin  (get proc :stdin))
 (def pout (get proc :stdout))
 
-# Handles saved across tests
+; Handles saved across tests
 (def @handle-42 nil)
 (def @handle-43 nil)
 (def @handle-85 nil)
@@ -105,7 +105,7 @@
 
 (defer (begin (subprocess/kill proc) (rm-rf test-store))
 
-  # ── Initialize ────────────────────────────────────────────────────────
+  ; ── Initialize ────────────────────────────────────────────────────────
   (let [[ok? r] (protect
       (ev/timeout 10 (fn []
         (send pin {:jsonrpc "2.0" :id 1 :method "initialize"
@@ -117,7 +117,7 @@
 
   (send pin {:jsonrpc "2.0" :method "notifications/initialized"})
 
-  # ── Verify eval tool is listed ────────────────────────────────────────
+  ; ── Verify eval tool is listed ────────────────────────────────────────
   (send pin {:jsonrpc "2.0" :id 2 :method "tools/list" :params {}})
   (let* [r (recv-response pout 2)
          tools (get (get r "result") "tools")
@@ -126,7 +126,7 @@
     (test "tools/list: eval is listed" has-eval
       (string "tool list does not contain 'eval': " (string/join (->list names) ", "))))
 
-  # ── 1. Nullary eval — compute a value from nothing ────────────────────
+  ; ── 1. Nullary eval — compute a value from nothing ────────────────────
   (let* [r (call-tool pin pout 10 "eval"
               {:lambda "(fn [] 42)"})
          payload (eval-result r)]
@@ -139,7 +139,7 @@
       "missing handle")
     (assign handle-42 (get payload "handle")))
 
-  # ── 2. Unary eval — compose against a prior handle ────────────────────
+  ; ── 2. Unary eval — compose against a prior handle ────────────────────
   (let* [r (call-tool pin pout 11 "eval"
               {:lambda "(fn [n] (+ n 1))"
                :inputs [handle-42]})
@@ -150,7 +150,7 @@
       (string "got kind " (get payload "kind")))
     (assign handle-43 (get payload "handle")))
 
-  # ── 3. Verify value — project it via identity + println ───────────────
+  ; ── 3. Verify value — project it via identity + println ───────────────
   (let* [r (call-tool pin pout 12 "eval"
               {:lambda "(fn [v] (println v) v)"
                :inputs [handle-43]})
@@ -162,7 +162,7 @@
       (= (get payload "kind") ":integer")
       (string "got kind " (get payload "kind"))))
 
-  # ── 4. Multi-arity — combine two handles ──────────────────────────────
+  ; ── 4. Multi-arity — combine two handles ──────────────────────────────
   (let* [r (call-tool pin pout 13 "eval"
               {:lambda "(fn [a b] (+ a b))"
                :inputs [handle-42 handle-43]})
@@ -170,7 +170,7 @@
     (test "eval multi-arity: ok" (get payload "ok") (tool-text r))
     (assign handle-85 (get payload "handle")))
 
-  # ── 5. String value — kind and shape ──────────────────────────────────
+  ; ── 5. String value — kind and shape ──────────────────────────────────
   (let* [r (call-tool pin pout 14 "eval"
               {:lambda "(fn [] \"hello world\")"})
          payload (eval-result r)]
@@ -179,7 +179,7 @@
       (= (get payload "kind") ":string")
       (string "got kind " (get payload "kind"))))
 
-  # ── 6. Collection value — shape has count ─────────────────────────────
+  ; ── 6. Collection value — shape has count ─────────────────────────────
   (let* [r (call-tool pin pout 15 "eval"
               {:lambda "(fn [] [1 2 3 4 5])"})
          payload (eval-result r)]
@@ -191,7 +191,7 @@
       (= (get (get payload "shape") "count") 5)
       (string "shape: " (json/serialize (get payload "shape")))))
 
-  # ── 7. Lambda that throws — ok:false with error handle ────────────────
+  ; ── 7. Lambda that throws — ok:false with error handle ────────────────
   (let* [r (call-tool pin pout 16 "eval"
               {:lambda "(fn [] (error {:error :boom :message \"kaboom\"}))"})
          payload (eval-result r)]
@@ -204,7 +204,7 @@
       "missing error handle")
     (assign handle-err (get payload "handle")))
 
-  # ── 8. Probe error handle — get the reason ────────────────────────────
+  ; ── 8. Probe error handle — get the reason ────────────────────────────
   (let* [r (call-tool pin pout 17 "eval"
               {:lambda "(fn [e] (get e :message))"
                :inputs [handle-err]})
@@ -214,7 +214,7 @@
       (= (get payload "kind") ":string")
       (string "got kind " (get payload "kind"))))
 
-  # ── 9. Unknown handle — protocol error ────────────────────────────────
+  ; ── 9. Unknown handle — protocol error ────────────────────────────────
   (let* [r (call-tool pin pout 18 "eval"
               {:lambda "(fn [x] x)"
                :inputs ["nonexistent-handle-12345"]})
@@ -222,7 +222,7 @@
     (test "eval unknown handle: isError" is-err
       (string "expected isError, got: " (tool-text r))))
 
-  # ── 10. Arity mismatch — protocol error ──────────────────────────────
+  ; ── 10. Arity mismatch — protocol error ──────────────────────────────
   (let* [r (call-tool pin pout 19 "eval"
               {:lambda "(fn [a b] (+ a b))"
                :inputs [handle-42]})
@@ -230,14 +230,14 @@
     (test "eval arity mismatch: isError" is-err
       (string "expected isError, got: " (tool-text r))))
 
-  # ── 11. Non-callable lambda — protocol error ─────────────────────────
+  ; ── 11. Non-callable lambda — protocol error ─────────────────────────
   (let* [r (call-tool pin pout 20 "eval"
               {:lambda "42"})
          is-err (tool-error? r)]
     (test "eval non-callable: isError" is-err
       (string "expected isError, got: " (tool-text r))))
 
-  # ── 12. Stderr capture ───────────────────────────────────────────────
+  ; ── 12. Stderr capture ───────────────────────────────────────────────
   (let* [r (call-tool pin pout 21 "eval"
               {:lambda "(fn [] (eprintln \"debug info\") :ok)"})
          payload (eval-result r)]
@@ -246,7 +246,7 @@
       (string/contains? (get payload "stderr") "debug info")
       (string "stderr was: " (get payload "stderr"))))
 
-  # ── 13. Timeout ──────────────────────────────────────────────────────
+  ; ── 13. Timeout ──────────────────────────────────────────────────────
   (let* [r (call-tool pin pout 22 "eval"
               {:lambda "(fn [] (ev/sleep 100))"
                :timeout_ms 200})
@@ -256,7 +256,7 @@
       (= (get payload "kind") ":error")
       (string "got kind " (get payload "kind"))))
 
-  # ── 14. Duration is present ──────────────────────────────────────────
+  ; ── 14. Duration is present ──────────────────────────────────────────
   (let* [r (call-tool pin pout 23 "eval"
               {:lambda "(fn [] (+ 1 2 3))"})
          payload (eval-result r)]
@@ -264,7 +264,7 @@
       (> (get payload "duration_ns") 0)
       (string "duration_ns: " (get payload "duration_ns"))))
 
-  # ── 15. Inputs default to empty ──────────────────────────────────────
+  ; ── 15. Inputs default to empty ──────────────────────────────────────
   (let* [r (call-tool pin pout 24 "eval"
               {:lambda "(fn [] :no-inputs)"})
          payload (eval-result r)]

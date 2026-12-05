@@ -1,35 +1,35 @@
 #!/usr/bin/env elle
-(elle/epoch 8)
-## test-mcp.lisp — integration test for mcp/mcp-server.lisp
-##
-## Spawns the MCP server as a subprocess against a freshly-nuked store,
-## exercises initialize/tools-list/ping, verifies the startup-population
-## of Elle primitives and Rust function triples, then populates, queries,
-## and resets user-loaded RDF data through the public tool surface.
-##
-## The server populates the graph in a background fiber. This test
-## verifies that initialize responds within 10 seconds (not blocked
-## by population) and that the notifications/model/populated notification
-## arrives before graph-dependent tests run.
-##
-## Usage:
-##   elle tools/test-mcp.lisp                   # uses "elle" in PATH
-##   elle tools/test-mcp.lisp ./target/debug/elle
-##   ELLE_BIN=./target/debug/elle elle tools/test-mcp.lisp
+(elle/epoch 22)
+;; test-mcp.lisp — integration test for mcp/mcp-server.lisp
+;;
+;; Spawns the MCP server as a subprocess against a freshly-nuked store,
+;; exercises initialize/tools-list/ping, verifies the startup-population
+;; of Elle primitives and Rust function triples, then populates, queries,
+;; and resets user-loaded RDF data through the public tool surface.
+;;
+;; The server populates the graph in a background fiber. This test
+;; verifies that initialize responds within 10 seconds (not blocked
+;; by population) and that the notifications/model/populated notification
+;; arrives before graph-dependent tests run.
+;;
+;; Usage:
+;;   elle tools/test-mcp.lisp                   # uses "elle" in PATH
+;;   elle tools/test-mcp.lisp ./target/debug/elle
+;;   ELLE_BIN=./target/debug/elle elle tools/test-mcp.lisp
 
-## ── Configuration ────────────────────────────────────────────────────────
+;; ── Configuration ────────────────────────────────────────────────────────
 
 (def test-args (sys/args))
 
 (def elle-bin
   (cond
-    ((not (empty? test-args)) (first test-args))
-    ((sys/env "ELLE_BIN")     (sys/env "ELLE_BIN"))
-    (true                     "elle")))
+    (not (empty? test-args)) (first test-args)
+    (sys/env "ELLE_BIN")     (sys/env "ELLE_BIN")
+    true                     "elle"))
 
 (def test-store "./target/elle-mcp-test-store")
 
-## ── Test harness ─────────────────────────────────────────────────────────
+;; ── Test harness ─────────────────────────────────────────────────────────
 
 (defn test [name ok? msg]
   "Assert a condition; abort the whole suite on first failure."
@@ -44,7 +44,7 @@
   (let [[ok? _] (protect (subprocess/system "rm" ["-rf" path]))]
     nil))
 
-## ── JSON-RPC I/O helpers ────────────────────────────────────────────────
+;; ── JSON-RPC I/O helpers ────────────────────────────────────────────────
 
 (def @notification-buffer @[])
 
@@ -102,7 +102,7 @@
   "Extract the first content[0].text from a tools/call response."
   (get (get (get (get response "result") "content") 0) "text"))
 
-## ── Main ────────────────────────────────────────────────────────────────
+;; ── Main ────────────────────────────────────────────────────────────────
 
 (println "── MCP server integration test ──")
 (println "  elle-bin:  " elle-bin)
@@ -110,7 +110,7 @@
 
 (rm-rf test-store)
 
-# Resolve server script: same directory (mcp repo CI) or mcp/ prefix (elle repo).
+; Resolve server script: same directory (mcp repo CI) or mcp/ prefix (elle repo).
 (def server-script
   (if (path/exists? "mcp-server.lisp") "mcp-server.lisp" "mcp/mcp-server.lisp"))
 
@@ -121,7 +121,7 @@
 
 (defer (begin (subprocess/kill proc) (rm-rf test-store))
 
-  ## ── 1. initialize (must respond within 10s — not blocked by population)
+  ;; ── 1. initialize (must respond within 10s — not blocked by population)
   (let [[ok? r] (protect
       (ev/timeout 10 (fn []
         (send pin {:jsonrpc "2.0" :id 1 :method "initialize"
@@ -138,10 +138,10 @@
         (= (get (get (get r "result") "serverInfo") "name") "elle-mcp")
         (string "got " (get (get (get r "result") "serverInfo") "name")))))
 
-  ## initialized notification — no response expected
+  ;; initialized notification — no response expected
   (send pin {:jsonrpc "2.0" :method "notifications/initialized"})
 
-  ## ── 2. tools/list ─────────────────────────────────────────────────────
+  ;; ── 2. tools/list ─────────────────────────────────────────────────────
   (send pin {:jsonrpc "2.0" :id 2 :method "tools/list" :params {}})
   (let [r (recv-response pout 2)]
     (let [tools (get (get r "result") "tools")]
@@ -149,21 +149,21 @@
         (= (length tools) 21)
         (string "expected 21, got " (length tools)))))
 
-  ## ── 3. ping ───────────────────────────────────────────────────────────
+  ;; ── 3. ping ───────────────────────────────────────────────────────────
   (send pin {:jsonrpc "2.0" :id 3 :method "ping" :params {}})
   (let [r (recv-response pout 3)]
     (test "ping: has result"
       (not (nil? (get r "result"))) "missing result"))
 
-  ## ── 4. wait for population to complete ───────────────────────────────────
-  ## Population completes on the first tick. The notification may already
-  ## be buffered from earlier recv-response calls; check there first,
-  ## then fall back to sending pings to drive the populator.
+  ;; ── 4. wait for population to complete ───────────────────────────────────
+  ;; Population completes on the first tick. The notification may already
+  ;; be buffered from earlier recv-response calls; check there first,
+  ;; then fall back to sending pings to drive the populator.
   (def @populated (recv-notification pout "notifications/model/populated"))
 
   (test "population: completed" populated "population notification never arrived")
 
-  ## ── 5. startup populated Elle primitives ──────────────────────────────
+  ;; ── 5. startup populated Elle primitives ──────────────────────────────
   (let [r (call-tool pin pout 5 "sparql_query"
              {:query (string "SELECT (COUNT(?p) AS ?n) WHERE { "
                              "?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
@@ -175,7 +175,7 @@
              (not (string/contains? text "SPARQL error")))
         (string "got: " text))))
 
-  ## ── 6. startup populated Rust fn triples ──────────────────────────────
+  ;; ── 6. startup populated Rust fn triples ──────────────────────────────
   (let [r (call-tool pin pout 6 "sparql_query"
              {:query (string "SELECT (COUNT(?f) AS ?n) WHERE { "
                              "?f <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
@@ -187,7 +187,7 @@
              (not (string/contains? text "SPARQL error")))
         (string "got: " text))))
 
-  ## ── 7. populate: load_rdf with user-owned test triples ────────────────
+  ;; ── 7. populate: load_rdf with user-owned test triples ────────────────
   (let [r (call-tool pin pout 7 "load_rdf"
              {:data (string "<http://test/alice> <http://test/name> \"Alice\" .\n"
                             "<http://test/bob> <http://test/name> \"Bob\" .\n")
@@ -196,7 +196,7 @@
       (string/contains? (tool-text r) "successfully")
       (tool-text r)))
 
-  ## ── 8. query: the just-loaded data is visible ────────────────────────
+  ;; ── 8. query: the just-loaded data is visible ────────────────────────
   (let [r (call-tool pin pout 8 "sparql_query"
              {:query "SELECT ?name WHERE { ?p <http://test/name> ?name } ORDER BY ?name"})]
     (let [text (tool-text r)]
@@ -205,14 +205,14 @@
       (test "query: Bob is present"
         (string/contains? text "Bob") text)))
 
-  ## ── 9. reset: sparql_update DELETE clears the user triples ────────────
+  ;; ── 9. reset: sparql_update DELETE clears the user triples ────────────
   (let [r (call-tool pin pout 9 "sparql_update"
              {:update "DELETE WHERE { ?s <http://test/name> ?o }"})]
     (test "reset: sparql_update delete succeeded"
       (string/contains? (tool-text r) "successfully")
       (tool-text r)))
 
-  ## ── 10. query: user triples are gone after reset ──────────────────────
+  ;; ── 10. query: user triples are gone after reset ──────────────────────
   (let [r (call-tool pin pout 10 "sparql_query"
              {:query "SELECT ?name WHERE { ?p <http://test/name> ?name }"})]
     (let [text (tool-text r)]
@@ -221,7 +221,7 @@
              (not (string/contains? text "Bob")))
         (string "store still has data: " text))))
 
-  ## ── 11. startup-loaded data survives the reset ─────────────────────────
+  ;; ── 11. startup-loaded data survives the reset ─────────────────────────
   (let [r (call-tool pin pout 11 "sparql_query"
              {:query (string "SELECT (COUNT(?p) AS ?n) WHERE { "
                              "?p <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> "
@@ -232,16 +232,16 @@
              (not (string/contains? text "No results")))
         (string "got: " text))))
 
-  ## ── 12. unknown method returns a JSON-RPC error ──────────────────────
+  ;; ── 12. unknown method returns a JSON-RPC error ──────────────────────
   (send pin {:jsonrpc "2.0" :id 12 :method "bogus/method" :params {}})
   (let [r (recv-response pout 12)]
     (test "unknown method: returns error object"
       (not (nil? (get r "error"))) "expected error response"))
 
-  ## ── 13. err-msg: struct error has readable message ──────────────────
-  ## Trigger an error via a bad SPARQL query — the error message should
-  ## contain useful info, not "nil" (which happens if the error is a
-  ## string and the old code calls (get string-error :message)).
+  ;; ── 13. err-msg: struct error has readable message ──────────────────
+  ;; Trigger an error via a bad SPARQL query — the error message should
+  ;; contain useful info, not "nil" (which happens if the error is a
+  ;; string and the old code calls (get string-error :message)).
   (let [r (call-tool pin pout 13 "sparql_query"
              {:query "THIS IS NOT VALID SPARQL"})]
     (let [text (tool-text r)]
@@ -250,9 +250,9 @@
              (not (string/contains? text "nil")))
         (string "got: " text))))
 
-  ## ── 14. err-msg: tool dispatch error has readable message ────────────
-  ## Call a tool with bad arguments that causes an internal error.
-  ## The error message in the response should not be "nil".
+  ;; ── 14. err-msg: tool dispatch error has readable message ────────────
+  ;; Call a tool with bad arguments that causes an internal error.
+  ;; The error message in the response should not be "nil".
   (let [r (call-tool pin pout 14 "verify_invariants"
              {:path "/nonexistent/invariants.lisp"})]
     (let [text (tool-text r)]
@@ -260,18 +260,18 @@
         (not (string/contains? text "Internal error: nil"))
         (string "got: " text))))
 
-  ## ── 15. flush: response arrives immediately ──────────────────────────
-  ## After sending a ping, the response should arrive within 5 seconds.
-  ## This verifies flush is working (without flush, pipe-buffered stdout
-  ## may not deliver the response until the buffer fills).
+  ;; ── 15. flush: response arrives immediately ──────────────────────────
+  ;; After sending a ping, the response should arrive within 5 seconds.
+  ;; This verifies flush is working (without flush, pipe-buffered stdout
+  ;; may not deliver the response until the buffer fills).
   (let [r (ev/timeout 5 (fn []
       (send pin {:jsonrpc "2.0" :id 15 :method "ping" :params {}})
       (recv-response pout 15)))]
     (test "flush: ping response arrives promptly" (not (nil? r))
       "response was not delivered within 5 seconds"))
 
-  ## ── 16. async dispatch: concurrent requests ──────────────────────────
-  ## Send two pings back-to-back; both should get responses.
+  ;; ── 16. async dispatch: concurrent requests ──────────────────────────
+  ;; Send two pings back-to-back; both should get responses.
   (send pin {:jsonrpc "2.0" :id 16 :method "ping" :params {}})
   (send pin {:jsonrpc "2.0" :id 17 :method "ping" :params {}})
   (let [r (ev/timeout 10 (fn []
@@ -283,10 +283,10 @@
   (println "")
   (println "stdio tests passed."))
 
-## ── Listen mode: one server, several clients over a unix socket ─────────
-## `--listen unix://PATH` serves the same JSON-RPC line protocol to every
-## connection instead of stdio. Two clients connect to one process and each
-## gets its own answers; a closed client does not take the server down.
+;; ── Listen mode: one server, several clients over a unix socket ─────────
+;; `--listen unix://PATH` serves the same JSON-RPC line protocol to every
+;; connection instead of stdio. Two clients connect to one process and each
+;; gets its own answers; a closed client does not take the server down.
 
 (def listen-store "./target/elle-mcp-test-store-listen")
 (def listen-sock  "./target/elle-mcp-test.sock")
@@ -316,7 +316,7 @@
   (let [c1 (unix/connect listen-sock)
         c2 (unix/connect listen-sock)]
 
-    ## initialize on the first connection only; the second is a plain ping.
+    ;; initialize on the first connection only; the second is a plain ping.
     (let [r (ev/timeout 10 (fn []
         (send c1 {:jsonrpc "2.0" :id 1 :method "initialize"
                   :params {:protocolVersion "2025-03-26" :capabilities {}
@@ -331,8 +331,8 @@
       (test "listen: ping answered on connection 2" (not (nil? r))
         "no response on connection 2"))
 
-    ## Interleave: send on both, read both. Each answer must arrive on the
-    ## connection that asked, with its own id.
+    ;; Interleave: send on both, read both. Each answer must arrive on the
+    ;; connection that asked, with its own id.
     (send c1 {:jsonrpc "2.0" :id 3 :method "ping" :params {}})
     (send c2 {:jsonrpc "2.0" :id 4 :method "ping" :params {}})
     (let [r (ev/timeout 10 (fn []
@@ -342,7 +342,7 @@
       (test "listen: interleaved pings answered on their own connections" (= r true)
         "answers crossed connections or did not arrive"))
 
-    ## Closing one client leaves the other served.
+    ;; Closing one client leaves the other served.
     (port/close c1)
     (let [r (ev/timeout 10 (fn []
         (send c2 {:jsonrpc "2.0" :id 5 :method "ping" :params {}})

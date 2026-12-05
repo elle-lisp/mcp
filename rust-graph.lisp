@@ -1,14 +1,14 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## rust-graph.lisp — extract RDF triples from Rust source files
-##
-## Reads .rs files, parses them with the syn plugin, and emits ntriples
-## describing top-level items (fn, struct, enum, trait, impl, const,
-## static, type, mod, use).
-##
-## Usage:
-##   elle rust-graph.lisp -- src/main.rs lib.rs ...
-##   elle rust-graph.lisp                          # defaults to **/*.rs in CWD
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; rust-graph.lisp — extract RDF triples from Rust source files
+;;
+;; Reads .rs files, parses them with the syn plugin, and emits ntriples
+;; describing top-level items (fn, struct, enum, trait, impl, const,
+;; static, type, mod, use).
+;;
+;; Usage:
+;;   elle rust-graph.lisp -- src/main.rs lib.rs ...
+;;   elle rust-graph.lisp                          # defaults to **/*.rs in CWD
 
 (def glob-plugin (import "glob"))
 (def do-glob (get glob-plugin :glob))
@@ -29,12 +29,12 @@
 
 (def args (drop 1 (sys/args)))
 
-# map to list — workaround for VM bug (see bug-repro.lisp)
+; map to list — workaround for VM bug (see bug-repro.lisp)
 (def files
   (map (fn [f] f)
        (if (empty? args) (do-glob "**/*.rs") args)))
 
-# ── Triple emitter ───────────────────────────────────────────────────
+; ── Triple emitter ───────────────────────────────────────────────────
 
 (def out @"")
 
@@ -90,7 +90,7 @@
 (defn pred [name]
   (iri (string/format "{}:{}" ns name)))
 
-# ── Item processors ──────────────────────────────────────────────────
+; ── Item processors ──────────────────────────────────────────────────
 
 (defn emit-visibility [subj item]
   (triple subj (pred "visibility") (lit (string (visibility item)))))
@@ -117,7 +117,7 @@
       (triple subj (pred "unsafe") (lit "true")))
     (emit-visibility subj item)
     (emit-attributes subj item)
-    # Emit call edges from function body.
+    ; Emit call edges from function body.
     (let [[ok? calls] (protect (fn-calls item))]
       (when ok?
         (each callee in calls
@@ -203,10 +203,10 @@
     (triple subj (pred "file") (lit file))
     (emit-visibility subj item)))
 
-# ── Primitive mapping ────────────────────────────────────────────────
-# Extract Elle name → Rust function links from PRIMITIVES tables.
-# Each PrimitiveDef { name: "elle/name", func: rust_fn_name, ... }
-# produces: <urn:elle:fn:elle%2Fname> <urn:elle:implemented-by> <urn:rust:fn:rust_fn_name>
+; ── Primitive mapping ────────────────────────────────────────────────
+; Extract Elle name → Rust function links from PRIMITIVES tables.
+; Each PrimitiveDef { name: "elle/name", func: rust_fn_name, ... }
+; produces: <urn:elle:fn:elle%2Fname> <urn:elle:implemented-by> <urn:rust:fn:rust_fn_name>
 
 (def elle-ns "urn:elle")
 
@@ -233,7 +233,7 @@
                   (pred "implements")
                   (elle-iri elle-name)))))))
 
-# ── Main ─────────────────────────────────────────────────────────────
+; ── Main ─────────────────────────────────────────────────────────────
 
 (each file in files
   (let [[ok? src] (protect (file/read file))]
@@ -255,7 +255,7 @@
                   :mod     (process-mod item file)
                   :use     (process-use item file)
                   nil)))
-            # Extract primitive name→func mappings from PRIMITIVES tables.
+            ; Extract primitive name→func mappings from PRIMITIVES tables.
             (extract-primitive-mappings tree file)))))))
 
 (print (freeze out))

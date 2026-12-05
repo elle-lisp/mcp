@@ -1,11 +1,11 @@
-(elle/epoch 8)
-#!/usr/bin/env elle
-## load-all.lisp — extract Elle + Rust graphs and load into oxigraph store
-##
-## Runs both extractors and loads their ntriples directly into an
-## oxigraph store (no MCP server needed).
-##
-## Run:  elle tools/load-all.lisp
+(elle/epoch 22)
+;!/usr/bin/env elle
+;; load-all.lisp — extract Elle + Rust graphs and load into oxigraph store
+;;
+;; Runs both extractors and loads their ntriples directly into an
+;; oxigraph store (no MCP server needed).
+;;
+;; Run:  elle tools/load-all.lisp
 (elle/epoch 5)
 
 (def glob-plugin (import "glob"))
@@ -27,13 +27,13 @@
 
 (def ox (import "oxigraph"))
 
-# ── Store ────────────────────────────────────────────────────────────
+; ── Store ────────────────────────────────────────────────────────────
 
 (def store-path ".elle-mcp/store")
 (file/mkdir-all store-path)
 (def store (ox:store-open store-path))
 
-# ── Triple helpers ───────────────────────────────────────────────────
+; ── Triple helpers ───────────────────────────────────────────────────
 
 (defn nt-iri [s]
   (string/format "<{}>" s))
@@ -78,7 +78,7 @@
 
 (def rdf-type (nt-iri "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
 
-# ── Elle extractor ───────────────────────────────────────────────────
+; ── Elle extractor ───────────────────────────────────────────────────
 
 (defn extract-elle-file [buf file]
   (let [[ok? src] (protect (file/read file))]
@@ -142,7 +142,7 @@
 
                   nil)))))))))
 
-# ── Rust extractor ───────────────────────────────────────────────────
+; ── Rust extractor ───────────────────────────────────────────────────
 
 (defn extract-rust-file [buf file]
   (let [[ok? src] (protect (file/read file))]
@@ -194,7 +194,7 @@
                     (nt-triple buf subj (nt-iri (string/format "{}:unsafe" ns)) (nt-lit "true")))
                   (emit-vis subj item)
                   (emit-attrs subj item)
-                  # Emit call edges from function body.
+                  ; Emit call edges from function body.
                   (let [[ok? calls] (protect (syn-fn-calls item))]
                     (when ok?
                       (each callee in calls
@@ -246,7 +246,7 @@
                 :const
                 (begin
                   (emit-named "Const" item)
-                  # Extract primitive name→func mappings from PRIMITIVES tables.
+                  ; Extract primitive name→func mappings from PRIMITIVES tables.
                   (when (= (syn-item-name item) "PRIMITIVES")
                     (let [[ok? defs] (protect (syn-primitive-defs item))]
                       (when ok?
@@ -264,9 +264,9 @@
 
                 nil))))))))
 
-# ── Main ─────────────────────────────────────────────────────────────
+; ── Main ─────────────────────────────────────────────────────────────
 
-# Extract Elle
+; Extract Elle
 (eprintln "extracting Elle definitions...")
 (def elle-buf @"")
 (def elle-files (map (fn [f] f) (do-glob "**/*.lisp")))
@@ -279,7 +279,7 @@
 (ox:load store elle-triples :ntriples)
 (eprintln "  done")
 
-# Extract Rust
+; Extract Rust
 (eprintln "extracting Rust definitions...")
 (def rust-buf @"")
 (def rust-files (map (fn [f] f) (do-glob "**/*.rs")))
@@ -292,16 +292,16 @@
 (ox:load store rust-triples :ntriples)
 (eprintln "  done")
 
-# Flush to disk so data survives process exit.
+; Flush to disk so data survives process exit.
 (eprintln "flushing store...")
 (ox:store-flush store)
 (eprintln "  done")
 
-# Verify
+; Verify
 (eprintln "")
 (eprintln "verifying...")
 
-# Helper to extract the value from an RDF term like [:literal "x" ...] or [:iri "x"]
+; Helper to extract the value from an RDF term like [:literal "x" ...] or [:iri "x"]
 (defn rdf-val [term]
   (get term 1))
 

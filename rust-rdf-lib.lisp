@@ -1,25 +1,25 @@
-(elle/epoch 8)
-## tools/rust-rdf-lib.lisp — RDF triple generation for Rust source
-##
-## Parses .rs files with the syn plugin and emits N-Triples for functions,
-## structs, enums, traits, and call edges. Also extracts PRIMITIVES tables
-## to link Elle primitives to their Rust implementations.
-##
-## Usage:
-##   (def syn (import "syn"))
-##   (def rust-rdf ((import "tools/rust-rdf-lib") syn))
-##   (def triples (rust-rdf:file "src/main.rs"))
-##   (def links   (rust-rdf:primitive-links "src/primitives/io.rs"))
+(elle/epoch 22)
+;; tools/rust-rdf-lib.lisp — RDF triple generation for Rust source
+;;
+;; Parses .rs files with the syn plugin and emits N-Triples for functions,
+;; structs, enums, traits, and call edges. Also extracts PRIMITIVES tables
+;; to link Elle primitives to their Rust implementations.
+;;
+;; Usage:
+;;   (def syn (import "syn"))
+;;   (def rust-rdf ((import "tools/rust-rdf-lib") syn))
+;;   (def triples (rust-rdf:file "src/main.rs"))
+;;   (def links   (rust-rdf:primitive-links "src/primitives/io.rs"))
 
 (fn [syn]
 
-# ── Namespace ──────────────────────────────────────────────────────────
+; ── Namespace ──────────────────────────────────────────────────────────
 
 (def ns "urn:rust")
 (def elle-ns "urn:elle")
 (def rdf-type "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")
 
-# ── Encoding helpers ───────────────────────────────────────────────────
+; ── Encoding helpers ───────────────────────────────────────────────────
 
 (defn encode-name [name]
   "Percent-encode chars invalid in IRI path segments."
@@ -73,7 +73,7 @@
                  (string/replace "\n" "\\n")))
   (string/format "\"{}\"" escaped))
 
-# ── Triple buffer ─────────────────────────────────────────────────────
+; ── Triple buffer ─────────────────────────────────────────────────────
 
 (defn make-buffer []
   @"")
@@ -81,7 +81,7 @@
 (defn triple [buf s p o]
   (push buf (string/format "{} {} {} .\n" s p o)))
 
-# ── Item emitters ─────────────────────────────────────────────────────
+; ── Item emitters ─────────────────────────────────────────────────────
 
 (defn emit-visibility [buf subj item]
   (triple buf subj (pred "visibility") (lit (string (syn:visibility item)))))
@@ -167,7 +167,7 @@
     (triple buf subj (pred "file") (lit file))
     (emit-visibility buf subj item)))
 
-# ── File extraction ───────────────────────────────────────────────────
+; ── File extraction ───────────────────────────────────────────────────
 
 (defn extract-file [file]
   "Parse a Rust file and return N-Triples for all items."
@@ -188,7 +188,7 @@
       nil))
   (freeze buf))
 
-# ── Primitive cross-links ─────────────────────────────────────────────
+; ── Primitive cross-links ─────────────────────────────────────────────
 
 (defn extract-primitive-links [file]
   "Parse a Rust file and return N-Triples linking Elle primitives to Rust fns."
@@ -211,7 +211,7 @@
                     (elle-iri elle-name)))))))
   (freeze buf))
 
-# ── Export ────────────────────────────────────────────────────────────
+; ── Export ────────────────────────────────────────────────────────────
 
 {:file             extract-file
  :primitive-links  extract-primitive-links
@@ -220,4 +220,4 @@
  :rust-iri         rust-iri
  :pred             pred
  :lit              lit
- :encode-name      encode-name})  # end closure
+ :encode-name      encode-name})  ; end closure

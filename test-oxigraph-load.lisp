@@ -1,7 +1,7 @@
 #!/usr/bin/env elle
-## Quick check that the oxigraph plugin loads and works
+(elle/epoch 22)
+;; Quick check that the oxigraph plugin loads and works
 
-(elle/epoch 5)
 (def ox (import "oxigraph"))
 (def store (ox:store-new))
 (ox:update store "INSERT DATA { <http://example.org/a> <http://example.org/b> \"hello\" . }")

@@ -80,13 +80,10 @@
   "Delete a corrupt store directory so it can be recreated fresh.
    Refuses to delete if no oxigraph marker file (LOCK) is found."
   (let [entries (glob:glob (string path "/*"))]
-    (when (not (empty? entries))
-      (def @has-marker false)
-      (each e in entries
-        (when (or (string/ends-with? e "/LOCK")
-                  (string/ends-with? e "/CURRENT"))
-          (assign has-marker true)))
-      (unless has-marker
+    (unless (empty? entries)
+      (unless (any? (fn [e] (or (string/ends-with? e "/LOCK")
+                                (string/ends-with? e "/CURRENT")))
+                    entries)
         (error {:error :safety
                 :message (string "refusing to nuke " path
                           ": does not look like an oxigraph store")}))
@@ -125,7 +122,7 @@
    Yields between files so the main loop can process requests.
    Skips entirely when the syn plugin is not available."
   (if (nil? rust-rdf) 0
-    (begin
+    (block
       (def @files @[])
       (each pattern in rust-source-globs
         (each f in (glob:glob pattern)
@@ -227,9 +224,9 @@
   (def @result @{})
   (each sym in (compile/symbols analysis)
     (when (= (get sym :kind) :function)
-      (def @name (get sym :name))
-      (when-ok [sig (compile/signal analysis (keyword name))]
-        (put result name sig))))
+      (let [name (get sym :name)]
+        (when-ok [sig (compile/signal analysis (keyword name))]
+          (put result name sig)))))
   result)
 
 (defn diff-signals [old-sigs new-sigs]
@@ -685,24 +682,24 @@
 (defn query-rust-callees [rust-fn depth max-depth]
   "Recursively query Rust call edges, return a tree of {:name :file :line :iri :calls}."
   (if (>= depth max-depth) []
-  (begin
-  (def @rows (ox:query store
-    (string/format "SELECT ?callee ?file ?line ?target WHERE {{
-       <{}> <urn:rust:calls> ?target .
-       ?target <urn:rust:name> ?callee .
-       OPTIONAL {{ ?target <urn:rust:file> ?file }}
-       OPTIONAL {{ ?target <urn:rust:line> ?line }}
-     }}" rust-fn)))
-  (def @result @[])
-  (each row in rows
-    (def @callee-name (rdf-val (get row :callee)))
-    (def @callee-file (when (get row :file) (rdf-val (get row :file))))
-    (def @callee-line (when (get row :line) (rdf-val (get row :line))))
-    (def @callee-iri (string/format "urn:rust:fn:{}" (rust-rdf:encode-name callee-name)))
-    (def @children (query-rust-callees callee-iri (+ depth 1) max-depth))
-    (push result {:name callee-name :file callee-file :line callee-line
-                  :iri callee-iri :calls children}))
-  (freeze result))))
+    (block
+      (def rows (ox:query store
+        (string/format "SELECT ?callee ?file ?line ?target WHERE {{
+           <{}> <urn:rust:calls> ?target .
+           ?target <urn:rust:name> ?callee .
+           OPTIONAL {{ ?target <urn:rust:file> ?file }}
+           OPTIONAL {{ ?target <urn:rust:line> ?line }}
+         }}" rust-fn)))
+      (def result @[])
+      (each row in rows
+        (def callee-name (rdf-val (get row :callee)))
+        (def callee-file (when (get row :file) (rdf-val (get row :file))))
+        (def callee-line (when (get row :line) (rdf-val (get row :line))))
+        (def callee-iri (string/format "urn:rust:fn:{}" (rust-rdf:encode-name callee-name)))
+        (def children (query-rust-callees callee-iri (+ depth 1) max-depth))
+        (push result {:name callee-name :file callee-file :line callee-line
+                      :iri callee-iri :calls children}))
+      (freeze result))))
 
 (defn format-rust-tree [nodes indent]
   "Render a Rust call tree as indented text with file:line and IRI."
@@ -1316,12 +1313,12 @@
                               (invalidate-cache path)
                               (def @new-analysis (get-or-analyze path))
                               (def @new-sigs (snapshot-signals new-analysis))
-                              (when (not (nil? old-sigs))
-                                (def @diff (diff-signals old-sigs new-sigs))
-                                (when (or (not (empty? (get diff :added)))
-                                          (not (empty? (get diff :removed)))
-                                          (not (empty? (get diff :changed))))
-                                  (send-response (build-notification path diff))))
+                              (unless (nil? old-sigs)
+                                (let [diff (diff-signals old-sigs new-sigs)]
+                                  (when (or (not (empty? (get diff :added)))
+                                            (not (empty? (get diff :removed)))
+                                            (not (empty? (get diff :changed))))
+                                    (send-response (build-notification path diff)))))
                               (eprintln "  re-analyzed: " path)))]
                       (unless ok?
                         (eprintln "  watch error for " path ": " (err-msg err))))))))))]

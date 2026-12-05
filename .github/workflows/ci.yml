@@ -16,86 +16,54 @@ env:
 
 jobs:
   test:
-    name: MCP Server Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install GNU parallel and libclang
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y parallel libclang-dev llvm-dev clang
-          echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
-      - name: Build elle
-        run: |
-          git clone --depth 1 https://github.com/elle-lisp/elle /tmp/elle
-          cd /tmp/elle && cargo build --release -p elle
-          echo "/tmp/elle/target/release" >> "$GITHUB_PATH"
-      - name: Build required plugins
-        run: |
-          git clone --depth 1 https://github.com/elle-lisp/plugins /tmp/plugins
-          ln -s /tmp/elle/elle-plugin /tmp/elle-plugin
-          cd /tmp/plugins
-          cargo build --release -p elle-oxigraph -p elle-syn
-          cp target/release/libelle_oxigraph.so /tmp/elle/target/release/
-          cp target/release/libelle_syn.so /tmp/elle/target/release/
-      - name: Run MCP server tests
-        run: elle test-mcp.lisp elle
-
-  test-aarch64:
-    name: MCP Server Tests (AArch64)
-    runs-on: ubuntu-24.04-arm
+    name: MCP Server Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            os: ubuntu-latest
+            suffix: so
+          - name: AArch64
+            os: ubuntu-24.04-arm
+            suffix: so
+          - name: macOS
+            os: macos-latest
+            suffix: dylib
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: aarch64
-      - name: Install GNU parallel and libclang
+          shared-key: ${{ matrix.name }}
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y parallel libclang-dev llvm-dev clang
           echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
-      - name: Build elle
-        run: |
-          git clone --depth 1 https://github.com/elle-lisp/elle /tmp/elle
-          cd /tmp/elle && cargo build --release -p elle
-          echo "/tmp/elle/target/release" >> "$GITHUB_PATH"
-      - name: Build required plugins
-        run: |
-          git clone --depth 1 https://github.com/elle-lisp/plugins /tmp/plugins
-          ln -s /tmp/elle/elle-plugin /tmp/elle-plugin
-          cd /tmp/plugins
-          cargo build --release -p elle-oxigraph -p elle-syn
-          cp target/release/libelle_oxigraph.so /tmp/elle/target/release/
-          cp target/release/libelle_syn.so /tmp/elle/target/release/
-      - name: Run MCP server tests
-        run: elle test-mcp.lisp elle
-
-  test-macos:
-    name: MCP Server Tests (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: macos
-      - name: Install GNU parallel
+      - name: Install build dependencies (macOS)
+        if: runner.os == 'macOS'
         run: brew install parallel
       - name: Build elle
         run: |
-          git clone --depth 1 https://github.com/elle-lisp/elle /tmp/elle
-          cd /tmp/elle && cargo build --release -p elle
-          echo "/tmp/elle/target/release" >> "$GITHUB_PATH"
+          git clone --depth 1 https://github.com/elle-lisp/elle "${{ runner.temp }}/elle"
+          cd "${{ runner.temp }}/elle" && cargo build --release -p elle
+          echo "${{ runner.temp }}/elle/target/release" >> "$GITHUB_PATH"
       - name: Build required plugins
         run: |
-          git clone --depth 1 https://github.com/elle-lisp/plugins /tmp/plugins
-          ln -s /tmp/elle/elle-plugin /tmp/elle-plugin
-          cd /tmp/plugins
+          git clone --depth 1 https://github.com/elle-lisp/plugins "${{ runner.temp }}/plugins"
+          ln -s "${{ runner.temp }}/elle/elle-plugin" "${{ runner.temp }}/elle-plugin"
+          cd "${{ runner.temp }}/plugins"
           cargo build --release -p elle-oxigraph -p elle-syn
-          cp target/release/libelle_oxigraph.dylib /tmp/elle/target/release/
-          cp target/release/libelle_syn.dylib /tmp/elle/target/release/
-      - name: Run MCP server tests
+          cp target/release/libelle_oxigraph.${{ matrix.suffix }} "${{ runner.temp }}/elle/target/release/"
+          cp target/release/libelle_syn.${{ matrix.suffix }} "${{ runner.temp }}/elle/target/release/"
+      - name: Server protocol, graph tools, sockets and test records
         run: elle test-mcp.lisp elle
+      - name: Analysis and refactoring tools
+        run: elle test-semantic.lisp elle
+      - name: The eval tool
+        run: elle test-eval.lisp elle
+      - name: The graph scripts
+        run: elle test-graph.lisp elle

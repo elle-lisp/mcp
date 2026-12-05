@@ -1,98 +1,166 @@
 #!/usr/bin/env elle
 (elle/epoch 22)
-;; test-semantic.lisp — exercise the semantic MCP tools via subprocess
+;; test-semantic.lisp — integration test for the analysis and refactoring
+;; tools, over fixtures/sample.lisp, and for the file watcher.
 ;;
-;; Spawns the MCP server, sends requests, prints results.
+;; fixtures/sample.lisp says which fact each of its functions stands for.
+;;
+;; Usage:
+;;   elle test-semantic.lisp                          # elle on the PATH
+;;   elle test-semantic.lisp ../target/release/elle
 
-(defn make-request [id method params]
-  (json/serialize {:jsonrpc "2.0" :id id :method method :params params}))
+(def t ((import "./test-lib")))
+(def check t:check)
+(def sample "fixtures/sample.lisp")
 
-(defn parse-response [line]
-  (json/parse line))
+(println "── MCP semantic tools test ──")
+(println "  elle-bin:  " (t:elle-bin))
 
-(defn get-text [response]
-  "Extract text content from an MCP tool result."
-  (def @result (get response "result"))
-  (when result
-    (def @content (get result "content"))
-    (when content
-      (get (get content 0) "text"))))
+(defn line-of [text prefix]
+  "The first line of TEXT that starts with PREFIX, trimmed, or nil."
+  (find (fn [l] (string/starts-with? l prefix))
+        (map string/trim (string/split text "\n"))))
 
-; ── Spawn the server ────────────────────────────────────────────────────
+(defn has-all? [text words]
+  "Whether TEXT holds every one of WORDS."
+  (all? (fn [w] (string/contains? text w)) words))
 
-(def @proc (subprocess/exec "tools/run-elle.sh"
-  ["tools/mcp-server.lisp"]
-  {:stdin :pipe :stdout :pipe :stderr :null}))
+(with-temp-dir dir
+  (def server (t:start-server (path/join dir "store")))
+  (def c (t:client (get server :stdin) (get server :stdout)))
 
-(def @pin (get proc :stdin))
-(def @pout (get proc :stdout))
+  (defer (subprocess/kill server)
+    (t:initialize c)
 
-(defn send [id method params]
-  (port/write pin (string (make-request id method params) "\n"))
-  (port/flush pin))
+    ;; ── analyze_file ───────────────────────────────────────────────────
+    (let [r (t:call-tool c "analyze_file" {:path sample})
+          text (t:tool-text r)
+          io (line-of text "I/O (")]
+      (check "analyze_file: answers" (not (t:tool-error? r)) text)
+      (check "analyze_file: counts five functions"
+        (string/contains? text "Functions: 5") text)
+      (check "analyze_file: make-counter alone is silent"
+        (= (line-of text "Silent (") "Silent (1): make-counter") text)
+      (check "analyze_file: greet and shout do I/O, and nothing else does"
+        (and io (string/starts-with? io "I/O (2):") (has-all? io ["greet" "shout"]))
+        text))
 
-(defn recv []
-  (def @line (port/read-line pout))
-  (when (not (nil? line))
-    (parse-response line)))
+    (let [r (t:call-tool c "sparql_query"
+              {:query (string "ASK { ?f a <urn:elle:Fn> ; <urn:elle:name> \"greet\" ; "
+                              "<urn:elle:file> \"" sample "\" ; "
+                              "<urn:elle:signal-io> \"true\" }")})]
+      (check "analyze_file: loads the file's triples" (= (t:tool-text r) "true")
+        (t:tool-text r)))
 
-; ── Initialize ──────────────────────────────────────────────────────────
+    (let [r (t:call-tool c "analyze_file" {:path "fixtures/no-such-file.lisp"})]
+      (check "analyze_file: a missing file is an error that names it"
+        (and (t:tool-error? r) (string/contains? (t:tool-text r) "no-such-file.lisp"))
+        (t:tool-text r)))
 
-(send 1 "initialize" {})
-(def @init (recv))
-(println "Server:" (get (get (get init "result") "serverInfo") "name")
-         (get (get (get init "result") "serverInfo") "version"))
-(println)
+    ;; ── portrait ───────────────────────────────────────────────────────
+    (let [r (t:call-tool c "portrait" {:path sample})]
+      (check "portrait: a module portrait answers"
+        (and (not (t:tool-error? r)) (not (empty? (string/trim (t:tool-text r)))))
+        (t:tool-text r)))
 
-; ── Analyze a file ──────────────────────────────────────────────────────
+    (let [r (t:call-tool c "portrait" {:path sample :function "add"})
+          text (t:tool-text r)]
+      (check "portrait: a function portrait names the function and its composition"
+        (and (not (t:tool-error? r)) (has-all? text ["add" "Composition"]))
+        text))
 
-(send 2 "tools/call" {"name" "analyze_file"
-                       "arguments" {"path" "examples/signals.lisp"}})
-(def @r2 (recv))
-(println "── analyze_file ──")
-(println (get-text r2))
-(println)
+    ;; ── signal_query ───────────────────────────────────────────────────
+    (let [text (t:tool-text (t:call-tool c "signal_query" {:path sample :query "silent"}))]
+      (check "signal_query silent: make-counter and not add"
+        (and (string/contains? text "make-counter") (not (string/contains? text "add")))
+        text))
 
-; ── Module portrait ─────────────────────────────────────────────────────
+    (let [text (t:tool-text (t:call-tool c "signal_query" {:path sample :query "io"}))]
+      (check "signal_query io: greet and shout" (has-all? text ["greet" "shout"]) text))
 
-(send 3 "tools/call" {"name" "portrait"
-                       "arguments" {"path" "examples/signals.lisp"}})
-(def @r3 (recv))
-(println "── module portrait ──")
-(println (get-text r3))
-(println)
+    (let [r (t:call-tool c "signal_query" {:path sample :query "jit-eligible"})]
+      (check "signal_query: an unknown query is an error" (t:tool-error? r) (t:tool-text r)))
 
-; ── Function portrait ───────────────────────────────────────────────────
+    ;; ── impact ─────────────────────────────────────────────────────────
+    (let [text (t:tool-text (t:call-tool c "impact" {:path sample :function "add"}))]
+      (check "impact: add is called by double"
+        (has-all? text ["Called by (1 callers)" "double"]) text))
 
-(send 4 "tools/call" {"name" "portrait"
-                       "arguments" {"path" "examples/signals.lisp"
-                                    "function" "safe-map"}})
-(def @r4 (recv))
-(println "── portrait: safe-map ──")
-(println (get-text r4))
-(println)
+    (let [text (t:tool-text (t:call-tool c "impact" {:path sample :function "greet"}))]
+      (check "impact: greet captures shout"
+        (has-all? text ["Captures:" "shout"]) text)
+      (check "impact: a capture the compiler adds is not listed"
+        (not (string/contains? text "nil (")) text))
 
-; ── Signal query ────────────────────────────────────────────────────────
+    (let [text (t:tool-text (t:call-tool c "impact" {:path sample :function "shout"}))]
+      (check "impact: greet calls shout, which is not silent"
+        (and (string/contains? text "greet") (not (string/contains? text "caller is silent")))
+        text))
 
-(send 5 "tools/call" {"name" "signal_query"
-                       "arguments" {"path" "examples/signals.lisp"
-                                    "query" "silent"}})
-(def @r5 (recv))
-(println "── signal_query: silent ──")
-(println (get-text r5))
-(println)
+    ;; ── verify_invariants ──────────────────────────────────────────────
+    (let [text (t:tool-text (t:call-tool c "verify_invariants" {:path "fixtures/invariants.lisp"}))]
+      (check "verify_invariants: both invariants hold"
+        (string/contains? text "2 passed, 0 failed") text))
 
-; ── Impact ──────────────────────────────────────────────────────────────
+    ;; ── refactoring ────────────────────────────────────────────────────
+    (let [r (t:call-tool c "compile_rename" {:path sample :old_name "add" :new_name "plus"})
+          result (t:tool-json r)]
+      (check "compile_rename: renames the definition and the call"
+        (and (has-all? (get result "source") ["(defn plus [a b]" "(plus x x)"])
+             (= (get result "edits") 2))
+        (t:tool-text r)))
 
-(send 6 "tools/call" {"name" "impact"
-                       "arguments" {"path" "examples/functions.lisp"
-                                    "function" "letter-grade"}})
-(def @r6 (recv))
-(println "── impact: letter-grade ──")
-(println (get-text r6))
+    (let [r (t:call-tool c "compile_extract" {:path sample :from "greet" :start_line 18
+                                              :end_line 18 :name "hello-line"})
+          result (t:tool-json r)]
+      (check "compile_extract: makes the new function with its free names"
+        (and (string/contains? (get result "new-function") "(defn hello-line")
+             (= (get result "captures") ["shout" "name"]))
+        (t:tool-text r)))
 
-; ── Cleanup ─────────────────────────────────────────────────────────────
+    (let [r (t:call-tool c "compile_parallelize" {:path sample :functions ["add" "double"]})]
+      (check "compile_parallelize: add and double share no mutable capture"
+        (= (get (t:tool-json r) "safe") true) (t:tool-text r)))
 
-(subprocess/kill proc)
-(println)
-(println "done")
+    ;; ── trace ──────────────────────────────────────────────────────────
+    (let [r (t:call-tool c "trace" {:path sample :function "greet"})
+          text (t:tool-text r)]
+      (check "trace: follows greet's calls"
+        (and (not (t:tool-error? r)) (has-all? text ["[elle] shout" "[elle] string"]))
+        text))
+
+    (println "")
+    (println "semantic tool tests passed.")))
+
+;; ── the watcher: a changed file is analyzed again ───────────────────────
+
+(println "")
+(println "── watcher ──")
+
+(def quiet "(elle/epoch 22)\n(defn add [a b] (+ a b))\n")
+(def loud "(elle/epoch 22)\n(defn add [a b] (println a) (+ a b))\n")
+
+(with-temp-dir dir
+  (file/write (path/join dir "watched.lisp") quiet)
+  (def server (t:start-server-in dir (path/join dir "store")))
+  (def c (t:client (get server :stdin) (get server :stdout)))
+
+  (defer (subprocess/kill server)
+    (t:initialize c)
+    (t:recv-notification c "notifications/model/populated")
+    (let [r (t:call-tool c "analyze_file" {:path "watched.lisp"})]
+      (check "watcher: the file is analyzed" (not (t:tool-error? r)) (t:tool-text r)))
+
+    (file/write (path/join dir "watched.lisp") loud)
+    (let [n (ev/timeout 10 (fn [] (t:recv-notification c "notifications/model/updated")))
+          changes (get (get n "params") "signal_changes")]
+      (check "watcher: a changed signal is announced"
+        (and n (find (fn [ch] (and (= (get ch "name") "add") (= (get ch "field") "io")))
+                     changes))
+        (json/serialize n)))
+
+    (let [text (t:tool-text (t:call-tool c "signal_query" {:path "watched.lisp" :query "io"}))]
+      (check "watcher: the analysis is the new one" (string/contains? text "add") text))
+
+    (println "")
+    (println "all semantic tests passed.")))

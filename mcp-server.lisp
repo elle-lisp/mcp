@@ -1,28 +1,14 @@
 #!/usr/bin/env elle
 (elle/epoch 22)
 
-;; mcp-server.lisp — MCP server: RDF knowledge graph + semantic analysis
-;;
-;; Tools exposed:
-;;   ping             — verify the server is alive
-;;   sparql_query     — execute SPARQL SELECT / ASK / CONSTRUCT
-;;   sparql_update    — execute SPARQL UPDATE
-;;   load_rdf         — load RDF data from a string
-;;   dump_rdf         — serialize the store to a string
-;;   analyze_file     — analyze an Elle file and populate the graph
-;;   portrait         — semantic portrait of a function or module
-;;   signal_query     — find functions by signal property
-;;   impact           — assess the impact of changing a function
-;;   verify_invariants — check project invariants
-;;   compile_rename   — binding-aware rename
-;;   compile_extract  — extract a line range into a new function
-;;   compile_parallelize — check if functions can safely run in parallel
-;;   trace            — trace an Elle function through primitives into Rust
+;; mcp-server.lisp — MCP server: RDF knowledge graph + semantic analysis.
+;; README.md lists the tools and states what each answers.
 ;;
 ;; Usage:
-;;   elle mcp-server.lisp                        # store in .elle-mcp/store/
+;;   elle mcp-server.lisp                        # store in .elle-mcp/store
 ;;   elle mcp-server.lisp -- /path/to/store      # explicit store path
-;;   ELLE_MCP_STORE=/path/to/store elle mcp-server.lisp
+;;   elle mcp-server.lisp --listen unix:///path/to/sock [-- /path/to/store]
+;;   elle mcp-server.lisp --listen tcp://127.0.0.1:7331 [-- /path/to/store]
 
 ; ── Stdio + imports ──────────────────────────────────────────────────────
 ; Capture ports before plugin imports (RocksDB may redirect fds).

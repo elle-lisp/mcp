@@ -62,6 +62,17 @@
      OUT. A notification read while it waits for a response is kept."
     @{:in in :out out :id 0 :pending @[]})
 
+  (defn connect [sock]
+    "A client over a new connection to the unix socket SOCK. Tries for up
+     to 10 seconds while the server does not accept yet; answers nil if it
+     never does."
+    (block :connected
+      (repeat 100
+        (let [[ok? p] (protect (unix/connect sock))]
+          (when ok? (break :connected (client p p))))
+        (ev/sleep 0.1))
+      nil))
+
   (defn send [c msg]
     "Write MSG as one line."
     (port/write (get c :in) (string (json/serialize msg) "\n"))
@@ -137,7 +148,7 @@
 
   {:path-of path-of :elle-bin elle-bin :check check
    :start-server start-server :start-server-in start-server-in
-   :wait-for-path wait-for-path :client client :send send
+   :wait-for-path wait-for-path :client client :connect connect :send send
    :recv-response recv-response :recv-notification recv-notification
    :request request :notify notify :initialize initialize
    :call-tool call-tool :tool-text tool-text :tool-error? tool-error?

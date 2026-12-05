@@ -189,11 +189,6 @@
 (println "")
 (println "── listen mode ──")
 
-(defn connect [sock]
-  "A client over a new connection to SOCK."
-  (let [p (unix/connect sock)]
-    (t:client p p)))
-
 (with-temp-dir dir
   (def sock (path/join dir "mcp.sock"))
   (file/write sock "a stale file where the socket goes")
@@ -209,8 +204,8 @@
         false)
       "the server never accepted a connection")
 
-    (let [c1 (connect sock)
-          c2 (connect sock)]
+    (let [c1 (t:connect sock)
+          c2 (t:connect sock)]
 
       (let [r (ev/timeout 10 (fn [] (t:initialize c1)))]
         (check "listen: initialize answered on connection 1" (not (nil? r))

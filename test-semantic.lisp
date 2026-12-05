@@ -1,7 +1,8 @@
 #!/usr/bin/env elle
 (elle/epoch 22)
 ;; test-semantic.lisp — integration test for the analysis and refactoring
-;; tools, over fixtures/sample.lisp, and for the file watcher.
+;; tools, over fixtures/sample.lisp, and for the file watcher's
+;; notifications, on stdio and to each connection in listen mode.
 ;;
 ;; fixtures/sample.lisp says which fact each of its functions stands for.
 ;;
@@ -161,6 +162,59 @@
 
     (let [text (t:tool-text (t:call-tool c "signal_query" {:path "watched.lisp" :query "io"}))]
       (check "watcher: the analysis is the new one" (string/contains? text "add") text))
+
+    (println "")
+    (println "watcher tests passed.")))
+
+;; ── listen mode: notifications reach every connection ───────────────────
+
+(println "")
+(println "── notifications in listen mode ──")
+
+(defn updated-add-io? [n]
+  "Whether notification N announces that add's io signal changed."
+  (and n (find (fn [ch] (and (= (get ch "name") "add") (= (get ch "field") "io")))
+               (get (get n "params") "signal_changes"))))
+
+(with-temp-dir dir
+  (def sock (path/join dir "mcp.sock"))
+  (file/write (path/join dir "watched.lisp") quiet)
+  (def server (t:start-server-in dir (path/join dir "store")
+                                 "--listen" (string "unix://" sock)))
+
+  (defer (subprocess/kill server)
+    (def c1 (t:connect sock))
+    (check "listen: connection 1 opens" c1 "the server never accepted a connection")
+    (t:initialize c1)
+    (check "listen: connection 1 gets populated"
+      (ev/timeout 10 (fn [] (t:recv-notification c1 "notifications/model/populated")))
+      "never arrived")
+
+    ; Population has ended, so this connection opens after it.
+    (def c2 (t:connect sock))
+    (t:initialize c2)
+    (check "listen: a connection opened after population gets populated"
+      (ev/timeout 10 (fn [] (t:recv-notification c2 "notifications/model/populated")))
+      "never arrived")
+
+    (let [r (t:call-tool c1 "analyze_file" {:path "watched.lisp"})]
+      (check "listen: the file is analyzed" (not (t:tool-error? r)) (t:tool-text r)))
+
+    (file/write (path/join dir "watched.lisp") loud)
+    (let [n (ev/timeout 10 (fn [] (t:recv-notification c1 "notifications/model/updated")))]
+      (check "listen: connection 1 gets updated" (updated-add-io? n) (json/serialize n)))
+    (let [n (ev/timeout 10 (fn [] (t:recv-notification c2 "notifications/model/updated")))]
+      (check "listen: connection 2 gets updated" (updated-add-io? n) (json/serialize n)))
+
+    (let [r (ev/timeout 10 (fn [] (t:request c2 "ping" {})))]
+      (check "listen: a response still arrives whole after the notifications"
+        (and r (= (get r "id") (get c2 :id))) (json/serialize r)))
+
+    (subprocess/kill server)
+    (subprocess/wait server)
+    (let [out (port/read-all (get server :stdout))]
+      (check "listen: the server writes nothing to its own stdout"
+        (empty? out) (string out)))
 
     (println "")
     (println "all semantic tests passed.")))

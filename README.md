@@ -46,6 +46,13 @@ a client that closes does not stop the server. A stale unix socket path is
 unlinked on start. `tcp://` has no authentication, so bind it to the
 loopback address only.
 
+Notifications go to every open connection. Each connection gets
+`notifications/model/populated` once: when population ends, or at once
+when it connects after that. Each connection open when a watched file
+changes gets that change's `notifications/model/updated`. A notification
+never splits a response line, because writes to one port go out one at
+a time.
+
 `--listen` and its value are removed from the argument list before the
 store path is read. So `elle mcp-server.lisp --listen unix:///run/e.sock -- ./store`
 also works.

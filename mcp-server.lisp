@@ -1257,6 +1257,21 @@
         true
          (error {:error :bad-listen :message out})))))
 
+; FIXME: this parse stands in a function of its own only to dodge a
+; use-after-free in Elle's region memory. When a protect over a call on a
+; port/read-line result stands in the same body as a later ev/join, the
+; join reads freed memory: `get` then reports "expected collection, got
+; @array", and --trace=guardfree names UpdateCapture. Inlined into the loop
+; below, the parse brings the server down at the first tool that joins a
+; fiber. The smallest program that fails, fed one JSON line on stdin:
+;   (let [line (port/read-line (*stdin*))]
+;     (protect (json/parse line))
+;     (println (ev/join (ev/spawn (fn [] 1)))))
+; Inline the parse again once that program prints 1.
+(defn parse-request [line]
+  "Parse one request line. Answers [ok? message-or-error]."
+  (protect (json/parse line)))
+
 (defn serve-connection [in-port out-port]
   "JSON-RPC line loop over one connection (stdio or a socket stream)."
   (parameterize ((*stdin* in-port) (*stdout* out-port))
@@ -1268,7 +1283,7 @@
         (if (> (length line) 10000000)
           (send-response (jsonrpc-error nil -32600 "request too large"))
           (unless (empty? line)
-            (let [[ok? msg] (protect (json/parse line))]
+            (let [[ok? msg] (parse-request line)]
               (if (not ok?)
                 (begin
                   (eprintln "JSON parse error: " (err-msg msg))

@@ -140,6 +140,13 @@
 
 (def quiet "(elle/epoch 22)\n(defn add [a b] (+ a b))\n")
 (def loud "(elle/epoch 22)\n(defn add [a b] (println a) (+ a b))\n")
+; A save in two steps passes through this: add is not there yet.
+(def half "(elle/epoch 22)\n")
+
+(defn updated-add-io? [n]
+  "Whether notification N announces that add's io signal changed."
+  (and n (find (fn [ch] (and (= (get ch "name") "add") (= (get ch "field") "io")))
+               (get (get n "params") "signal_changes"))))
 
 (with-temp-dir dir
   (file/write (path/join dir "watched.lisp") quiet)
@@ -152,13 +159,15 @@
     (let [r (t:call-tool c "analyze_file" {:path "watched.lisp"})]
       (check "watcher: the file is analyzed" (not (t:tool-error? r)) (t:tool-text r)))
 
+    ; Two writes well inside the server's 250 ms quiet period: the server
+    ; must analyze only the second, never the half-written file.
+    (file/write (path/join dir "watched.lisp") half)
+    (ev/sleep 0.02)
     (file/write (path/join dir "watched.lisp") loud)
-    (let [n (ev/timeout 10 (fn [] (t:recv-notification c "notifications/model/updated")))
-          changes (get (get n "params") "signal_changes")]
-      (check "watcher: a changed signal is announced"
-        (and n (find (fn [ch] (and (= (get ch "name") "add") (= (get ch "field") "io")))
-                     changes))
-        (json/serialize n)))
+    (let [n (ev/timeout 10 (fn [] (t:recv-notification c "notifications/model/updated")))]
+      (check "watcher: a changed signal is announced" (updated-add-io? n) (json/serialize n))
+      (check "watcher: a burst of writes is analyzed once, when finished"
+        (and n (empty? (get (get n "params") "functions_removed"))) (json/serialize n)))
 
     (let [text (t:tool-text (t:call-tool c "signal_query" {:path "watched.lisp" :query "io"}))]
       (check "watcher: the analysis is the new one" (string/contains? text "add") text))
@@ -170,11 +179,6 @@
 
 (println "")
 (println "── notifications in listen mode ──")
-
-(defn updated-add-io? [n]
-  "Whether notification N announces that add's io signal changed."
-  (and n (find (fn [ch] (and (= (get ch "name") "add") (= (get ch "field") "io")))
-               (get (get n "params") "signal_changes"))))
 
 (with-temp-dir dir
   (def sock (path/join dir "mcp.sock"))

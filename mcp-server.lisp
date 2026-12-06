@@ -23,7 +23,7 @@
 (def watch ((import "std/watch")))
 (def uuid-lib ((import "std/uuid")))
 
-(def server-version "0.7.0")
+(def server-version "0.8.0")
 
 ; ── Store initialization ─────────────────────────────────────────────────
 

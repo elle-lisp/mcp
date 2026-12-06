@@ -1312,6 +1312,32 @@
         (notify-all (build-notification key diff)))
       (eprintln "  re-analyzed: " key))))
 
+; One save can give several events: a write truncates the file, then fills
+; it. So a file is analyzed once it has had no event for watch-quiet
+; seconds and no analysis of it runs; the analysis then sees the finished
+; file. watch-latest maps a file's key to the count of its latest event.
+; Each event starts a fiber that waits; a fiber whose count is no longer
+; the latest leaves the file to the fiber of the later event.
+
+(def watch-quiet 0.25)
+(def watch-latest @{})
+
+(defn reanalyze-when-quiet [path]
+  "Re-analyze the file at PATH once its events go quiet and no analysis
+   of it runs."
+  (let* [key (file-key path)
+         n (inc (or (get watch-latest key) 0))
+         latest? (fn [] (= (get watch-latest key) n))]
+    (put watch-latest key n)
+    (ev/spawn (fn []
+      (ev/sleep watch-quiet)
+      (while (and (latest?) (get analyzing-map key))
+        (ev/sleep watch-quiet))
+      (when (latest?)
+        (let [[ok? err] (protect (reanalyze key))]
+          (unless ok?
+            (eprintln "  watch error for " key ": " (err-msg err)))))))))
+
 ; Watcher fiber — restarts on crash, capped at 5 attempts.
 (eprintln "  watch: enabled")
 (ev/spawn (fn []
@@ -1323,9 +1349,7 @@
                 (let [path (get event :path)]
                   (when (and (string/ends-with? path ".lisp")
                              (contains? |:create :modify| (get event :kind)))
-                    (let [[ok? err] (protect (reanalyze path))]
-                      (unless ok?
-                        (eprintln "  watch error for " path ": " (err-msg err)))))))))]
+                    (reanalyze-when-quiet path))))))]
       (unless ok?
         (eprintln "  watcher crashed (" (inc restarts) "/5): " (err-msg err))
         (assign restarts (inc restarts))

@@ -124,10 +124,13 @@ give `load-all.lisp` another store or stop the server first.
 
 ## Testing
 
-Each test takes the elle binary as its one argument, `elle` on the PATH by
+`test-oxigraph-load.lisp` checks that the oxigraph plugin loads and
+answers a query, so CI runs it first: a plugin fault fails it by name. Each
+other test takes the elle binary as its one argument, `elle` on the PATH by
 default:
 
 ```sh
+elle test-oxigraph-load.lisp                    # the oxigraph plugin loads and answers
 elle test-mcp.lisp ../target/release/elle       # protocol, graph tools, sockets, test records
 elle test-semantic.lisp ../target/release/elle  # analysis and refactoring tools, over fixtures/
 elle test-eval.lisp ../target/release/elle      # the eval tool

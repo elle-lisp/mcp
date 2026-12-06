@@ -41,11 +41,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y parallel libclang-dev llvm-dev clang
+          sudo apt-get install -y libclang-dev llvm-dev clang
           echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
-      - name: Install build dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install parallel
       - name: Build elle
         run: |
           git clone --depth 1 https://github.com/elle-lisp/elle "${{ runner.temp }}/elle"
@@ -59,6 +56,8 @@ jobs:
           cargo build --release -p elle-oxigraph -p elle-syn
           cp target/release/libelle_oxigraph.${{ matrix.suffix }} "${{ runner.temp }}/elle/target/release/"
           cp target/release/libelle_syn.${{ matrix.suffix }} "${{ runner.temp }}/elle/target/release/"
+      - name: The oxigraph plugin loads
+        run: elle test-oxigraph-load.lisp
       - name: Server protocol, graph tools, sockets and test records
         run: elle test-mcp.lisp elle
       - name: Analysis and refactoring tools

@@ -29,6 +29,12 @@ and `patches/` in a background fiber, and sends
 directory, re-analyzes a `.lisp` file when it changes, and sends
 `notifications/model/updated` with the functions whose signal changed.
 
+One save can give several change events: a write truncates the file, then
+fills it. So the server waits until a file has had no change for 250 ms,
+and until no analysis of it is running, then analyzes it once. The
+analysis sees the finished file, and a burst of changes sends one
+`notifications/model/updated`.
+
 ### Shared daemon
 
 Every stdio client starts its own server, and every server rebuilds the
